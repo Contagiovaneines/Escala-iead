@@ -1,43 +1,47 @@
 # Escala IEAD
 
-Aplicativo responsivo para organizar as escalas do departamento de Multimídia. A equipe pode consultar o calendário no celular ou computador; líderes e administradores montam, revisam e publicam a escala do mês.
+Aplicativo responsivo para organizar escalas de equipes. Cada organização (Multimídia, Louvor, Recepção…) tem suas próprias pessoas, funções, eventos e escala. A equipe consulta o calendário no celular ou computador; a gestão monta, revisa e publica o mês.
 
 ## Rodar localmente
-  
+
 Requer Node.js 20.18 ou mais recente.
 
 1. No Windows, abra `iniciar-app.bat`; ou execute `npm install` e `npm start` nesta pasta.
 2. Acesse [http://127.0.0.1:4173](http://127.0.0.1:4173).
+3. Entre com o login `admin`. A senha do primeiro acesso aparece na janela do servidor (ou defina `INITIAL_ADMIN_PASSWORD` antes de iniciar). Troque a senha em **Minha conta**.
 
-O app cria `data/store.json` na primeira execução. Esse arquivo é local e ignorado pelo Git para não enviar dados pessoais ao repositório.
+O app cria `data/store.json` na primeira execução. Esse arquivo é local e ignorado pelo Git. Não há contas nem eventos de demonstração.
 
-### Contas locais de demonstração
+## Quem pode o quê
 
-| Login | Senha | Perfil |
-|---|---|---|
-| `admin` | `admin` | TI: administra acessos e escalas |
-| `user` | `user` | Membro: vê a escala publicada de Multimídia |
-| `lider` | `lider123` | Líder: revisa e publica escalas |
+| Perfil | Pode |
+|---|---|
+| TI | Tudo, em todas as organizações: criar organizações e contas de qualquer nível, inclusive administradores e outros TI |
+| Administrador | Adicionar, convidar, editar e remover membros e líderes, editar as funções e montar a escala da própria organização |
+| Líder | Montar e publicar a escala e ajustar as funções dos membros da própria organização |
+| Membro | Ver a escala publicada e avisar quando não pode servir |
 
-Há também membros fictícios para Fotos, Live, Projetor e outro departamento. As senhas dos perfis de exemplo existem só para demonstração local; não use em um servidor público.
+## Pessoas e convites
 
-## Como funciona
+- **Equipe → Adicionar pessoa** cadastra alguém na hora. Login e senha são opcionais: sem eles, a pessoa entra na escala, mas não acessa o app.
+- **Equipe → Convidar por link** gera um link para copiar ou enviar no WhatsApp. Quem abre cria a conta e já entra na organização, com o nível definido no convite. Não há envio nem confirmação de e-mail.
+- O convite vale para uma pessoa ou para várias (só membros), vence em 1, 7 ou 30 dias e pode ser cancelado. Sem convite, ninguém cria conta.
+- **Equipe → Editar** define o que cada pessoa faz, o nível de acesso e uma nova senha para quem esqueceu.
+- Mantenha pelo menos duas contas de TI. Sem e-mail, só outro TI pode redefinir a senha de um TI.
 
-- Cada evento tem uma pessoa em Fotos, uma em Live e uma em Projetor. Fotos é uma equipe separada; Live e Projetor podem ser escolhidos juntos no cadastro.
-- Uma pessoa não pode ocupar duas funções no mesmo dia. A verificação acontece no servidor, mesmo se duas pessoas editarem ao mesmo tempo.
-- A escala tem visualização em calendário e lista. A sugestão distribui os serviços por igual e considera as indisponibilidades informadas.
-- Ao remover alguém de uma vaga, o app chama a próxima pessoa habilitada e redistribui as datas seguintes, respeitando os conflitos do mesmo dia.
-- Toque no número de um dia do calendário para abrir os eventos, horários e funções. Gestores também podem trocar os nomes nessa janela.
-- A página de entrada alterna versículos sobre serviço e dedicação a cada hora.
-- O gestor revisa os nomes e publica a escala mensal. Membros só veem a escala publicada do próprio departamento.
-- A pessoa pode avisar no app que não estará disponível; o gestor recebe o aviso e ajusta a escala.
-- O botão **Testar conflito** tenta uma atribuição que deve ser bloqueada e abre o alerta de demonstração. O alerta repete a cada minuto até a escala ser ajustada; se outro gestor resolver, o app detecta a mudança na próxima verificação.
+## Como funciona a escala
+
+- Cada evento tem uma vaga por função da organização. As funções são editadas em **Organizações**; uma função marcada como equipe separada não combina com outras no cadastro da pessoa.
+- Uma pessoa não pode ocupar duas funções no mesmo dia na mesma organização. A verificação acontece no servidor.
+- A sugestão distribui os serviços por igual e pula quem avisou que não pode servir. O aviso vale até ser cancelado.
+- Ao trocar ou remover alguém de uma vaga, o app redistribui as datas seguintes do mês e a escala volta para rascunho até ser publicada de novo.
+- **Copiar escala** gera o texto do mês publicado para colar no WhatsApp.
 - Cultos de domingo podem ser cadastrados em lote. Novos eventos começam às 18h30, e o horário pode ser alterado.
-- Os lembretes de segunda e sexta aparecem no app. Notificações do navegador dependem de permissão e o app precisa estar aberto nesses dias.
+- Os lembretes de segunda e sexta dependem da permissão do navegador e de o app estar aberto nesses dias.
 
 ## Dados e publicação no Vercel
 
-O armazenamento em arquivo serve para demonstração local. Em Vercel, o app usa PostgreSQL persistente pelo driver serverless da Neon. Crie um banco PostgreSQL pela integração do Marketplace e cadastre as variáveis abaixo em **Project Settings → Environment Variables**:
+O armazenamento em arquivo serve para uso local. Em Vercel, o app usa PostgreSQL persistente pelo driver serverless da Neon. Crie um banco PostgreSQL pela integração do Marketplace e cadastre as variáveis abaixo em **Project Settings → Environment Variables**:
 
 | Variável | Uso |
 |---|---|
@@ -45,7 +49,9 @@ O armazenamento em arquivo serve para demonstração local. Em Vercel, o app usa
 | `SESSION_SECRET` | Segredo aleatório forte para assinar sessões |
 | `INITIAL_ADMIN_PASSWORD` | Senha exclusiva para a primeira conta de TI |
 
-Use valores secretos únicos. A conta inicial de produção é `admin`, mas a senha vem de `INITIAL_ADMIN_PASSWORD`; as contas `admin/admin` e `user/user` existem só na instalação local. Na primeira requisição, o app cria a tabela e o usuário de TI. As novas inscrições sempre entram como membros. O `vercel.json` separa a página e os arquivos estáticos da função Node que atende a API.
+Use valores secretos únicos. A conta inicial de produção é `admin`, com a senha de `INITIAL_ADMIN_PASSWORD`, usada só quando o banco está vazio. O `vercel.json` separa a página e os arquivos estáticos da função Node que atende a API.
+
+Ao atualizar de uma versão com dados de demonstração, o app remove as contas e os eventos fictícios na primeira requisição e preserva os reais. Antes disso, guarda uma cópia na tabela `escala_app_backup` (ou em `data/store.backup-v5.json` no uso local).
 
 Depois de criar o repositório no GitHub:
 

@@ -1,4 +1,4 @@
-const ROLES = ['photo', 'live', 'projector'];
+const DEFAULT_ROLES = ['photo', 'live', 'projector'];
 
 function orderedPeople(people, role, departmentId) {
   return people
@@ -6,14 +6,14 @@ function orderedPeople(people, role, departmentId) {
     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || a.id.localeCompare(b.id));
 }
 
-function suggestAssignments({ events, people, availability = [], reservedEvents = [], excludeUserIds = [] }) {
+function suggestAssignments({ events, people, availability = [], reservedEvents = [], excludeUserIds = [], roles = DEFAULT_ROLES }) {
   const counts = new Map(people.map(person => [person.id, 0]));
-  const roleCounts = new Map(people.map(person => [person.id, Object.fromEntries(ROLES.map(role => [role, 0]))]));
+  const roleCounts = new Map(people.map(person => [person.id, Object.fromEntries(roles.map(role => [role, 0]))]));
   const occupiedByDate = new Map();
 
   for (const event of [...reservedEvents].sort(compareEvents)) {
     for (const [role, personId] of Object.entries(event.assignments || {})) {
-      if (!ROLES.includes(role) || !personId) continue;
+      if (!roles.includes(role) || !personId) continue;
       counts.set(personId, (counts.get(personId) || 0) + 1);
       if (roleCounts.has(personId)) roleCounts.get(personId)[role]++;
       if (!occupiedByDate.has(`${event.departmentId}|${event.date}`)) occupiedByDate.set(`${event.departmentId}|${event.date}`, new Set());
@@ -21,17 +21,17 @@ function suggestAssignments({ events, people, availability = [], reservedEvents 
     }
   }
 
-  const cursors = new Map(ROLES.map(role => [role, 0]));
+  const cursors = new Map(roles.map(role => [role, 0]));
   return [...events].sort(compareEvents).map(source => {
     const event = { ...source, assignments: {} };
     const dateKey = `${event.departmentId}|${event.date}`;
     if (!occupiedByDate.has(dateKey)) occupiedByDate.set(dateKey, new Set());
     const occupied = occupiedByDate.get(dateKey);
 
-    for (const role of ROLES) {
+    for (const role of roles) {
       const roster = orderedPeople(people, role, event.departmentId);
       const cursor = roster.length ? cursors.get(role) % roster.length : 0;
-      const unavailableIds = new Set(availability.filter(item => item.status === 'pending' && item.date === event.date).map(item => item.userId));
+      const unavailableIds = new Set(availability.filter(item => item.date === event.date).map(item => item.userId));
       const candidates = roster.filter(person => !occupied.has(person.id) && !unavailableIds.has(person.id) && !excludeUserIds.includes(person.id));
       candidates.sort((a, b) => counts.get(a.id) - counts.get(b.id)
         || roleCounts.get(a.id)[role] - roleCounts.get(b.id)[role]
@@ -49,11 +49,11 @@ function suggestAssignments({ events, people, availability = [], reservedEvents 
   });
 }
 
-function nextCandidate({ event, role, people, events, availability = [], excludeUserId = '' }) {
+function nextCandidate({ event, role, people, events, availability = [], excludeUserId = '', roles = DEFAULT_ROLES }) {
   const target = { ...event, assignments: { ...(event.assignments || {}), [role]: '' } };
   const reserved = events.filter(other => other.departmentId === event.departmentId && other.date <= event.date && other.id !== event.id);
   reserved.push(target);
-  return suggestAssignments({ events: [target], people, availability, reservedEvents: reserved, excludeUserIds: [excludeUserId] })[0]?.assignments?.[role] || '';
+  return suggestAssignments({ events: [target], people, availability, reservedEvents: reserved, excludeUserIds: [excludeUserId], roles })[0]?.assignments?.[role] || '';
 }
 
 function circularDistance(position, cursor, length) {

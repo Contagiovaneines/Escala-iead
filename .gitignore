@@ -3,6 +3,5 @@ node_modules/
 .env
 .env.local
 .env.*.local
-data/store.json
-data/*.tmp
+data/
 npm-debug.log*
