@@ -29,6 +29,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - **Equipe → Editar** define o que cada pessoa faz, o nível de acesso e uma nova senha para quem esqueceu.
 - Cada pessoa muda o próprio login e senha em **Minha conta**, confirmando a senha atual.
 - O nome precisa ter nome e sobrenome. A foto 3x4 é opcional, enviada em **Minha conta**, e só a gestão das organizações da pessoa e o TI veem. Em **Equipe**, tocar no nome abre a ficha.
+- Login e nome completo não se repetem (o nome ignora acentos e maiúsculas). Os outros dados da ficha são opcionais e aparecem como “Não informado” quando vazios: função eclesiástica, registro na igreja, batismo, nascimento, naturalidade, estado civil, RG e CPF. Só a própria pessoa, a gestão das organizações dela e o TI veem.
 - Quem serve em mais de uma organização pede para entrar em **Minha conta**. Um líder, administrador ou TI confirma em **Equipe → Pedidos para entrar**; antes disso a pessoa não vê a escala.
 - Mantenha pelo menos duas contas de TI. Sem e-mail, só outro TI pode redefinir a senha de um TI.
 

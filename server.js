@@ -220,7 +220,7 @@ function canInvite(user) { return membershipsOf(user).some(item => ACCESS_RANK[i
 function canManageDepartment(user, departmentId) { return rankIn(user, departmentId) >= ACCESS_RANK.leader; }
 function canAdminDepartment(user, departmentId) { return rankIn(user, departmentId) >= ACCESS_RANK.admin; }
 function canManagePerson(user, person) { return membershipsOf(person).some(item => canManageDepartment(user, item.departmentId)); }
-function canSeePhoto(user, person) { return user.id === person.id || canManagePerson(user, person) || pendingOf(person).some(item => canManageDepartment(user, item.departmentId)); }
+function canSeeCard(user, person) { return user.id === person.id || canManagePerson(user, person) || pendingOf(person).some(item => canManageDepartment(user, item.departmentId)); }
 function assignableRoles(user) { return user.role === 'ti' ? ['member', 'leader', 'admin', 'ti'] : canInvite(user) ? ['member', 'leader'] : []; }
 function invitableRoles(user, departmentId) { return [[], ['member'], ['member', 'leader'], ['member', 'leader', 'admin']][rankIn(user, departmentId)] || []; }
 // 'full' edita o cadastro inteiro (inclusive senha); 'membership', nível e funções nesta organização; 'skills', só as funções.
@@ -296,11 +296,51 @@ function releaseInvalidAssignments(person) {
 
 function badRequest(message, status = 400) { return Object.assign(new Error(message), { status }); }
 
-function readName(body) {
-  const name = String(body.name || '').trim();
+function sameName(value) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+function readName(body, current = null) {
+  const name = String(body.name || '').trim().replace(/\s+/g, ' ');
   if (name.length < 2 || name.length > 80) throw badRequest('Informe o nome completo.');
   if (name.split(/\s+/).length < 2) throw badRequest('Informe o nome completo, com nome e sobrenome.');
+  // Quem já tinha um nome repetido continua podendo salvar o resto do cadastro.
+  if (!current || sameName(current.name) !== sameName(name)) checkNameFree(name, current?.id);
   return name;
+}
+function checkNameFree(name, exceptId) {
+  if (db.users.some(user => user.id !== exceptId && isActive(user) && sameName(user.name) === sameName(name))) throw badRequest('Já existe uma pessoa cadastrada com esse nome completo. Se for você, peça à liderança para criar seu login em Equipe. Se for outra pessoa, acrescente mais um sobrenome.', 409);
+}
+
+const MARITAL_STATUS = ['Solteiro(a)', 'Casado(a)', 'União estável', 'Divorciado(a)', 'Separado(a)', 'Viúvo(a)'];
+function validCpf(cpf) {
+  if (!/^\d{11}$/.test(cpf) || /^(\d)\1+$/.test(cpf)) return false;
+  return [9, 10].every(size => {
+    const sum = [...cpf.slice(0, size)].reduce((total, digit, index) => total + digit * (size + 1 - index), 0);
+    return (sum * 10) % 11 % 10 === Number(cpf[size]);
+  });
+}
+function readPastDate(value, label) {
+  if (!value) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value || value < '1900-01-01' || value > saoPauloDate()) throw badRequest(`Confira a ${label}.`);
+  return value;
+}
+// Dados da ficha: todos opcionais. Só muda o que veio no pedido.
+const PROFILE_FIELDS = {
+  churchRole: value => value.slice(0, 60),
+  churchRecord: value => value.slice(0, 30),
+  baptismDate: value => readPastDate(value, 'data de batismo'),
+  birthDate: value => readPastDate(value, 'data de nascimento'),
+  birthplace: value => value.slice(0, 80),
+  maritalStatus: value => { if (value && !MARITAL_STATUS.includes(value)) throw badRequest('Escolha um estado civil da lista.'); return value; },
+  rg: value => { if (value && !/^[0-9A-Za-z.\-\/ ]{4,25}$/.test(value)) throw badRequest('Confira o RG.'); return value; },
+  cpf: value => { const cpf = value.replace(/\D/g, ''); if (value && !validCpf(cpf)) throw badRequest('Confira o CPF.'); return cpf; },
+};
+function readProfile(body, current = {}) {
+  const profile = { ...current };
+  for (const [field, read] of Object.entries(PROFILE_FIELDS)) {
+    if (body.profile?.[field] === undefined) continue;
+    const value = read(String(body.profile[field] ?? '').trim());
+    if (value) profile[field] = value; else delete profile[field];
+  }
+  return profile;
 }
 function readPhone(body, required) {
   const phone = String(body.phone || '').replace(/\D/g, '');
@@ -518,7 +558,7 @@ function scopedBootstrap(user) {
     availability: db.availability.flatMap(item => {
       const person = db.users.find(entry => entry.id === item.userId);
       if (!person || !(item.userId === user.id || canManagePerson(user, person))) return [];
-      return [{ ...item, canResolve: canManagePerson(user, person), user: { ...publicUser(person), photo: canSeePhoto(user, person) ? person.photo || '' : '', organizations: membershipsOf(person).filter(entry => inScope(entry.departmentId)).map(entry => findDepartment(entry.departmentId)?.name) } }];
+      return [{ ...item, canResolve: canManagePerson(user, person), user: { ...publicUser(person), photo: canSeeCard(user, person) ? person.photo || '' : '', organizations: membershipsOf(person).filter(entry => inScope(entry.departmentId)).map(entry => findDepartment(entry.departmentId)?.name) } }];
     }),
     invites: db.invites.filter(invite => canSeeInvite(user, invite) && !inviteProblem(invite)),
     isManager: isManager(user),
@@ -579,7 +619,7 @@ async function handleApi(req, res, url) {
     if (problem) return fail(res, 403, problem);
     const person = {
       id: randomId('u'), name: readName(body), phone: readPhone(body, true), username: readUsername(body), departmentId: invite.departmentId,
-      skills: readSkills(body.skills, invite.departmentId, invite.role === 'member'), role: invite.role, active: true, createdAt: new Date().toISOString(),
+      skills: readSkills(body.skills, invite.departmentId, invite.role === 'member'), role: invite.role, active: true, createdAt: new Date().toISOString(), profile: readProfile(body),
     };
     setPassword(person, readPassword(body.password));
     db.users.push(person);
@@ -620,7 +660,8 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/account' && method === 'PUT') {
     const body = await readBody(req);
-    user.name = readName(body);
+    user.name = readName(body, user);
+    user.profile = readProfile(body, user.profile);
     user.phone = readPhone(body, false);
     const username = body.username === undefined ? user.username : readUsername(body, user.id);
     if (body.newPassword || username !== user.username) {
@@ -640,7 +681,7 @@ async function handleApi(req, res, url) {
     if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
     const role = String(body.role || 'member');
     if (!assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode criar esse nível de acesso.');
-    const person = { id: randomId('u'), name: readName(body), phone: readPhone(body, false), username: '', departmentId, skills: readSkills(body.skills, departmentId), role, active: true, createdAt: new Date().toISOString() };
+    const person = { id: randomId('u'), name: readName(body), phone: readPhone(body, false), username: '', departmentId, skills: readSkills(body.skills, departmentId), role, active: true, createdAt: new Date().toISOString(), profile: readProfile(body) };
     if (body.username || body.password) {
       person.username = readUsername(body);
       setPassword(person, readPassword(body.password));
@@ -665,6 +706,7 @@ async function handleApi(req, res, url) {
       const others = membershipsOf(target).filter(item => !item.primary);
       if (body.active) {
         if (level !== 'full') return fail(res, 403, 'Você não pode reativar essa pessoa.');
+        checkNameFree(target.name, target.id);
         target.active = true;
       } else if (!primary) target.extra = target.extra.filter(item => item.departmentId !== membershipId);
       else if (others.length && target.role !== 'ti') {
@@ -689,7 +731,8 @@ async function handleApi(req, res, url) {
       if (!primary && role === 'ti' && target.role !== 'ti') return fail(res, 400, 'Defina o acesso de TI na organização principal da pessoa.');
       const skills = readSkills(body.skills, departmentId);
       if (level === 'full') {
-        target.name = readName(body);
+        target.name = readName(body, target);
+        target.profile = readProfile(body, target.profile);
         target.phone = readPhone(body, false);
         if (body.username || target.username || body.password) target.username = readUsername(body, target.id);
         if (body.password) setPassword(target, readPassword(body.password));
@@ -707,10 +750,18 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { user: publicUser(target, true), released });
   }
 
+  // Documentos ficam fora da lista de pessoas: só saem quando alguém autorizado abre a ficha.
+  const profileRoute = route.match(/^\/api\/users\/([a-zA-Z0-9-]+)\/profile$/);
+  if (profileRoute && method === 'GET') {
+    const target = db.users.find(person => person.id === profileRoute[1]);
+    if (!target || !canSeeCard(user, target)) return fail(res, 404, 'Ficha não encontrada.');
+    return sendJson(res, 200, target.profile || {});
+  }
+
   const photoRoute = route.match(/^\/api\/users\/([a-zA-Z0-9-]+)\/photo$/);
   if (photoRoute && method === 'GET') {
     const target = db.users.find(person => person.id === photoRoute[1]);
-    const content = target?.photo && canSeePhoto(user, target) ? await loadPhoto(target.id) : null;
+    const content = target?.photo && canSeeCard(user, target) ? await loadPhoto(target.id) : null;
     if (!content) return fail(res, 404, 'Foto não encontrada.');
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': content.length, 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff' });
     return res.end(content);

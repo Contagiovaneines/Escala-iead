@@ -511,17 +511,62 @@ function renderTeam() {
 
 function lookupRow(key) { const [id, departmentId] = key.split('|'); return appState.data.users.find(person => person.id === id && person.departmentId === departmentId); }
 
-function openPersonCard(person) {
+const PROFILE_FIELDS = [
+  { id: 'churchRole', label: 'Função eclesiástica', attrs: 'maxlength="60" list="church-roles" placeholder="Ex.: Cooperador"' },
+  { id: 'churchRecord', label: 'Registro na igreja', attrs: 'maxlength="30" placeholder="Número de membro"' },
+  { id: 'baptismDate', label: 'Data de batismo', date: true },
+  { id: 'birthDate', label: 'Data de nascimento', date: true },
+  { id: 'birthplace', label: 'Naturalidade', attrs: 'maxlength="80" placeholder="Cidade e estado"' },
+  { id: 'maritalStatus', label: 'Estado civil', options: ['Solteiro(a)', 'Casado(a)', 'União estável', 'Divorciado(a)', 'Separado(a)', 'Viúvo(a)'] },
+  { id: 'rg', label: 'RG', attrs: 'maxlength="25"' },
+  { id: 'cpf', label: 'CPF', attrs: 'inputmode="numeric" maxlength="14" placeholder="000.000.000-00"' },
+];
+function formatCpf(value) { return value.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4'); }
+
+document.querySelectorAll('[data-profile-form]').forEach(box => {
+  const prefix = box.dataset.profileForm;
+  box.innerHTML = `<summary>Dados da ficha <span class="optional">opcional</span></summary><p class="field-hint">Preencha só o que quiser. A liderança das organizações da pessoa e o TI veem estes dados na ficha.</p><div class="profile-grid">${PROFILE_FIELDS.map(field => `<div><label for="${prefix}-${field.id}">${field.label}</label>${field.options
+    ? `<select id="${prefix}-${field.id}" data-profile-field="${field.id}"><option value="">Não informado</option>${field.options.map(option => `<option>${option}</option>`).join('')}</select>`
+    : `<input id="${prefix}-${field.id}" data-profile-field="${field.id}" autocomplete="off" ${field.date ? `type="date" min="1900-01-01" max="${localDate()}"` : field.attrs} />`}</div>`).join('')}</div>`;
+});
+// Enquanto os dados não carregam, o formulário não envia a ficha, para não apagar o que já existe.
+async function loadProfileForm(prefix, userId = '') {
+  const box = document.querySelector(`[data-profile-form="${prefix}"]`);
+  const fields = box.querySelectorAll('[data-profile-field]');
+  box.open = false;
+  box.dataset.owner = userId;
+  delete box.dataset.ready;
+  fields.forEach(field => { field.value = ''; field.disabled = Boolean(userId); });
+  if (userId) {
+    let profile;
+    try { profile = await api(`/api/users/${userId}/profile`); } catch { return; }
+    if (box.dataset.owner !== userId) return;
+    fields.forEach(field => { const value = profile[field.dataset.profileField] || ''; field.value = field.dataset.profileField === 'cpf' ? formatCpf(value) : value; field.disabled = false; });
+  }
+  box.dataset.ready = '1';
+}
+function pickedProfile(prefix) {
+  const box = document.querySelector(`[data-profile-form="${prefix}"]`);
+  return box.dataset.ready ? Object.fromEntries([...box.querySelectorAll('[data-profile-field]')].map(field => [field.dataset.profileField, field.value])) : undefined;
+}
+
+async function openPersonCard(person) {
+  let profile;
+  try { profile = await api(`/api/users/${person.id}/profile`); } catch (error) { toast(error.message); return; }
   const functions = appState.data.organizations.find(item => item.id === person.departmentId)?.functions || [];
   const facts = [
     ['Organização', person.organizations.join(', ')],
     ['O que faz', functions.filter(item => person.skills.includes(item.id)).map(item => item.name).join(', ') || 'Sem função definida'],
     ['Nível de acesso', roleTitle(person.role)],
-    ['Telefone', person.phone || 'Não informado'],
+    ['Telefone', person.phone],
     ['Login', person.username || 'Sem acesso ao app'],
-    ['Cadastro', person.createdAt ? new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(person.createdAt)) : ''],
-  ].filter(([, value]) => value);
-  document.getElementById('person-card').innerHTML = `${avatar(person, 'photo-3x4')}<div><h3>${esc(person.name)}</h3><dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></div>`;
+    ...PROFILE_FIELDS.map(field => {
+      const value = profile[field.id] || '';
+      return [field.label, field.date && value ? formatDate(value, { day: '2-digit', month: '2-digit', year: 'numeric' }) : field.id === 'cpf' ? formatCpf(value) : value];
+    }),
+    ['Cadastro', person.createdAt ? new Intl.DateTimeFormat('pt-BR').format(new Date(person.createdAt)) : ''],
+  ];
+  document.getElementById('person-card').innerHTML = `${avatar(person, 'photo-3x4')}<div><h3>${esc(person.name)}</h3><dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd${value ? '' : ' class="missing"'}>${esc(value || 'Não informado')}</dd></div>`).join('')}</dl></div>`;
   document.getElementById('card-dialog').showModal();
 }
 
@@ -589,6 +634,7 @@ function openPersonDialog(person = null) {
   role.value = person?.role || 'member';
   role.disabled = self;
   renderPersonSkills(person?.skills || []);
+  if (full) loadProfileForm('person', person?.id);
   document.getElementById('person-remove').hidden = !person || level === 'skills' || self;
   document.getElementById('person-save').textContent = person ? 'Salvar alterações' : 'Adicionar pessoa';
   document.getElementById('person-dialog').showModal();
@@ -604,7 +650,7 @@ async function savePerson(event) {
   const body = { skills: pickedSkills(document.getElementById('person-skills')) };
   if (id) body.membershipId = appState.editingDepartmentId;
   if (appState.editingLevel !== 'skills') body.role = field('role');
-  if (appState.editingLevel === 'full') Object.assign(body, { name: field('name'), phone: field('phone'), departmentId: field('department'), username: field('username'), password: document.getElementById('person-password').value });
+  if (appState.editingLevel === 'full') Object.assign(body, { name: field('name'), phone: field('phone'), departmentId: field('department'), username: field('username'), password: document.getElementById('person-password').value, profile: pickedProfile('person') });
   button.disabled = true;
   try {
     const result = await api(id ? `/api/users/${id}` : '/api/users', { method: id ? 'PUT' : 'POST', body });
@@ -739,6 +785,7 @@ function openAccountDialog() {
   document.getElementById('account-name').value = currentUser().name;
   document.getElementById('account-phone').value = currentUser().phone || '';
   document.getElementById('account-username').value = currentUser().username;
+  loadProfileForm('account', currentUser().id);
   renderAccountPhoto();
   renderMemberships();
   document.getElementById('account-dialog').showModal();
@@ -814,7 +861,7 @@ async function saveAccount(event) {
   event.preventDefault();
   const value = name => document.getElementById(`account-${name}`).value;
   try {
-    await api('/api/account', { method: 'PUT', body: { name: value('name'), phone: value('phone'), username: value('username'), currentPassword: value('current'), newPassword: value('new') } });
+    await api('/api/account', { method: 'PUT', body: { name: value('name'), phone: value('phone'), username: value('username'), currentPassword: value('current'), newPassword: value('new'), profile: pickedProfile('account') } });
     document.getElementById('account-dialog').close();
     await loadApp();
     toast(value('new') ? 'Pronto. Use a nova senha na próxima vez que entrar.' : 'Dados atualizados.');
@@ -983,13 +1030,14 @@ document.getElementById('login-form').addEventListener('submit', async event => 
   finally { button.disabled = false; }
 });
 
+loadProfileForm('signup');
 document.getElementById('signup-form').addEventListener('submit', async event => {
   event.preventDefault();
   const value = name => document.getElementById(`signup-${name}`).value;
   const button = event.currentTarget.querySelector('[type="submit"]');
   button.disabled = true;
   try {
-    await api('/api/signup', { method: 'POST', body: { invite: appState.invite?.token, name: value('name'), phone: value('phone'), username: value('username'), password: value('password'), skills: pickedSkills(event.target) } });
+    await api('/api/signup', { method: 'POST', body: { invite: appState.invite?.token, name: value('name'), phone: value('phone'), username: value('username'), password: value('password'), skills: pickedSkills(event.target), profile: pickedProfile('signup') } });
     clearInviteFromUrl();
     event.target.reset();
     await loadApp();

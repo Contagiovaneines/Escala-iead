@@ -75,7 +75,7 @@ test('cadastro só funciona com convite, que vale uma vez e leva à organizaçã
 test('convite para várias pessoas só cria membros', async () => {
   const many = (await ti('POST', '/api/invites', { departmentId: louvor.id, role: 'member', multiple: true })).data;
   for (const username of ['cantor1', 'cantor2']) {
-    assert.equal((await client()('POST', '/api/signup', { name: 'Cantor Teste', phone: '11988887777', username, password: 'segredo1', skills: [louvor.functions[0].id], invite: many.token })).status, 201);
+    assert.equal((await client()('POST', '/api/signup', { name: username === 'cantor1' ? 'Cantor Teste' : 'Cantor Segundo', phone: '11988887777', username, password: 'segredo1', skills: [louvor.functions[0].id], invite: many.token })).status, 201);
   }
   assert.equal((await ti('POST', '/api/invites', { departmentId: louvor.id, role: 'admin', multiple: true })).data.maxUses, 1);
   assert.equal((await ti('POST', '/api/invites', { departmentId: louvor.id, role: 'ti' })).status, 403);
@@ -226,6 +226,23 @@ test('líder convida membros para a própria organização, sem criar gestores',
   assert.equal((await leader('POST', '/api/invites', { departmentId: 'multimedia', role: 'leader' })).status, 403);
   assert.equal((await leader('POST', '/api/invites', { departmentId: louvor.id, role: 'member' })).status, 403);
   assert.ok((await leader('GET', '/api/me')).data.invites.every(invite => invite.role === 'member'));
+});
+
+test('nome completo não repete e a ficha é opcional, validada e só da liderança', async () => {
+  const add = body => ti('POST', '/api/users', { skills: ['live'], ...body });
+  const profile = { churchRole: 'Cooperador', birthDate: '1990-02-28', maritalStatus: 'Casado(a)', cpf: '529.982.247-25', rg: '12.345.678-9' };
+  const { id } = (await add({ name: 'José da Silva', profile })).data;
+  assert.equal((await add({ name: 'jose  da SILVA' })).status, 409);
+  for (const bad of [{ cpf: '111.111.111-11' }, { cpf: '529.982.247-24' }, { birthDate: '2999-01-01' }, { baptismDate: '2020-02-31' }, { maritalStatus: 'x' }]) assert.equal((await add({ name: 'Ficha Inválida', profile: bad })).status, 400);
+  assert.deepEqual((await leader('GET', `/api/users/${id}/profile`)).data, { ...profile, cpf: '52998224725' });
+  const guest = client();
+  await guest('POST', '/api/login', { username: 'cantor2', password: 'segredo1' });
+  assert.equal((await guest('GET', `/api/users/${id}/profile`)).status, 404);
+  assert.equal((await client()('GET', `/api/users/${id}/profile`)).status, 401);
+  assert.ok(!JSON.stringify((await ti('GET', '/api/me')).data).includes('52998224725'));
+  assert.equal((await ti('PUT', `/api/users/${id}`, { name: 'José da Silva', skills: ['live'], profile: { rg: '' } })).status, 200);
+  assert.deepEqual((await ti('GET', `/api/users/${id}/profile`)).data, { churchRole: 'Cooperador', birthDate: '1990-02-28', maritalStatus: 'Casado(a)', cpf: '52998224725' });
+  assert.equal((await ti('PUT', `/api/users/${id}`, { name: 'Cantor Teste', skills: ['live'] })).status, 409);
 });
 
 test('notificações: só serviços oficiais, avisa quem foi escalado e esquece aparelho inativo', async () => {
