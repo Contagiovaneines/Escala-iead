@@ -8,7 +8,7 @@ self.addEventListener('push', event => {
   event.waitUntil(self.registration.showNotification(message.title || 'Escala', {
     body: message.body || 'Abra o app para ver as novidades.',
     icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
+    badge: '/icons/badge.png',
     tag: message.tag,
     lang: 'pt-BR',
   }));

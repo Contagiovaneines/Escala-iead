@@ -28,6 +28,7 @@ function functionsOf(departmentId) { return appState.data?.departments.find(depa
 function rolesOf(departmentId) { return functionsOf(departmentId).map(item => item.id); }
 function fullRoleName(role, departmentId) { return functionsOf(departmentId).find(item => item.id === role)?.name || 'Função removida'; }
 function roleDot(role, departmentId) { return dot(functionsOf(departmentId).find(item => item.id === role)?.color); }
+function icon(name) { return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`; }
 function dot(color) { return `<i class="role-dot" style="background:${esc(color || '#9aa4b2')}"></i>`; }
 function isManager(departmentId = appState.departmentId) { return ['leader', 'admin', 'ti'].includes(appState.data?.access[departmentId]); }
 function isAdmin(departmentId = appState.departmentId) { return ['admin', 'ti'].includes(appState.data?.access[departmentId]); }
@@ -377,7 +378,7 @@ function renderSchedule() {
       const highlighted = appState.conflictTarget?.eventId === event.id && appState.conflictTarget?.role === role;
       return `<td class="role-cell"><span class="role-cell-name">${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))}</span><div class="conflict-slot ${highlighted ? 'conflict-target' : ''}" data-conflict-slot="${esc(event.id)}|${role}">${renderAssignment(event, role)}</div></td>`;
     }).join('');
-    return `<tr><td class="event-date"><div class="date-day">${String(date.getDate()).padStart(2, '0')}</div><div class="date-month">${formatDate(event.date, { month: 'short' }).replace('.', '')}, ${formatDate(event.date, { weekday: 'short' }).replace('.', '')}<br>${esc(event.time)}</div></td><td class="event-name">${esc(event.name)}<span class="event-weekday">${esc(departmentName(event.departmentId))}</span></td>${eventAssignments}<td class="row-actions">${manager ? `<button class="row-menu" data-edit-event="${esc(event.id)}" title="Editar evento">⋯</button>` : ''}</td></tr>`;
+    return `<tr><td class="event-date"><div class="date-day">${String(date.getDate()).padStart(2, '0')}</div><div class="date-month">${formatDate(event.date, { month: 'short' }).replace('.', '')}, ${formatDate(event.date, { weekday: 'short' }).replace('.', '')}<br>${esc(event.time)}</div></td><td class="event-name">${esc(event.name)}<span class="event-weekday">${esc(departmentName(event.departmentId))}</span></td>${eventAssignments}<td class="row-actions">${manager ? `<button class="row-menu" data-edit-event="${esc(event.id)}" title="Editar evento" aria-label="Editar evento">${icon('more')}</button>` : ''}</td></tr>`;
   }).join('');
   renderCalendar(events);
   if (appState.calendarDate && document.getElementById('calendar-day-dialog').open) renderCalendarDayDetails();
@@ -1151,7 +1152,7 @@ function renderGuide() {
   const button = document.getElementById('guide-push');
   button.hidden = !here || !pushSupported;
   button.disabled = pushActive;
-  button.textContent = pushActive ? '✓ Notificações ativadas' : 'Ativar notificações';
+  button.textContent = pushActive ? 'Notificações ativadas' : 'Ativar notificações';
   document.getElementById('guide-close').textContent = pushActive ? 'Concluir' : 'Fazer depois';
 }
 function openGuide() {
@@ -1173,8 +1174,32 @@ document.getElementById('guide-install').addEventListener('click', async () => {
 document.querySelectorAll('[data-open-guide]').forEach(button => button.addEventListener('click', () => { button.closest('dialog')?.close(); openGuide(); }));
 syncPush();
 
-const todayParts = { month: { month: 'short' }, day: { day: '2-digit' }, weekday: { weekday: 'long' } };
-for (const [part, options] of Object.entries(todayParts)) document.getElementById(`graphic-${part}`).textContent = formatDate(localDate(), options).replace('.', '').replace('-feira', '').toLocaleUpperCase('pt-BR');
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelectorAll('[data-theme-toggle]').forEach(button => {
+    button.innerHTML = icon(theme === 'dark' ? 'sun' : 'moon');
+    button.title = theme === 'dark' ? 'Usar modo claro' : 'Usar modo noturno';
+    button.setAttribute('aria-label', button.title);
+  });
+}
+document.querySelectorAll('[data-theme-toggle]').forEach(button => button.addEventListener('click', () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('escala-tema', theme);
+  applyTheme(theme);
+}));
+// Sem escolha feita, acompanha o aparelho.
+systemDark.addEventListener('change', () => { if (!localStorage.getItem('escala-tema')) applyTheme(systemDark.matches ? 'dark' : 'light'); });
+applyTheme(document.documentElement.dataset.theme);
+
+document.querySelectorAll('.password-toggle').forEach(button => button.addEventListener('click', () => {
+  const input = button.previousElementSibling;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  button.innerHTML = icon(show ? 'eye-off' : 'eye');
+  button.title = show ? 'Esconder senha' : 'Mostrar senha';
+  button.setAttribute('aria-label', button.title);
+}));
 
 updateServiceVerse();
 scheduleVerseUpdate();

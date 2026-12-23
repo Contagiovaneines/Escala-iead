@@ -41,6 +41,11 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - **Copiar escala** gera o texto do mês publicado para colar no WhatsApp.
 - Cultos de domingo podem ser cadastrados em lote. Novos eventos começam às 18h30, e o horário pode ser alterado.
 
+## Aparência
+
+- O modo noturno acompanha o aparelho até a pessoa escolher pelo botão de lua/sol. As cores dos dois temas ficam no início de `styles.css`.
+- Os ícones são do [Lucide](https://lucide.dev) (licença ISC), embutidos em `index.html`. O favicon e os ícones do app ficam em `icons/`.
+
 ## Instalação e notificações
 
 - No primeiro acesso, o app mostra como instalar e ativar as notificações no iPhone, Android ou Windows. O guia também fica em **Minha conta**.
