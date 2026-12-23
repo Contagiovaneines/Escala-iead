@@ -4,6 +4,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { suggestAssignments, nextCandidate } = require('./scheduler');
 const push = require('./push');
+const vault = require('./vault');
+const SECURITY_HEADERS = require('./headers');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
@@ -26,7 +28,7 @@ const MAX_PHOTO_BYTES = 200 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
-const STATIC_FILES = new Set(['index.html', 'styles.css', 'app.js', 'sw.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/badge.png', 'icons/favicon.svg', 'icons/favicon.ico']);
+const STATIC_FILES = new Set(['index.html', 'styles.css', 'app.js', 'theme.js', 'sw.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/badge.png', 'icons/favicon.svg', 'icons/favicon.ico']);
 const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.VERCEL ? '' : 'local-demo-secret-change-before-deploy');
 let db = null;
 let dbVersion = 0;
@@ -122,6 +124,41 @@ async function refreshDatabase() {
     db.vapid = push.createKeys();
     await persist();
   }
+  if (db.vaultCheck) {
+    // Com outra chave nada abre: parar aqui evita gravar por cima do que não deu para ler.
+    if (!vault.opens(db.vaultCheck, 'check')) throw Object.assign(new Error('A chave de segurança (SESSION_SECRET) mudou e os dados protegidos não abrem. Volte a chave anterior no Vercel.'), { status: 503 });
+  } else if (vault.enabled() && process.env.VERCEL_ENV !== 'preview') {
+    await sealStoredPhotos();
+    for (const user of db.users) {
+      user.phone = vault.seal(user.phone || '', user.id);
+      if (user.profile) user.profile = vault.seal(JSON.stringify(user.profile), user.id);
+    }
+    db.vaultCheck = vault.seal('ok', 'check');
+    await persist();
+  }
+}
+// Telefone, ficha e foto são gravados criptografados; a chave fica só nas variáveis do servidor.
+function sealed(value, userId) { return db.vaultCheck ? vault.seal(value, userId) : value; }
+function phoneOf(user) { return vault.open(user.phone || '', user.id); }
+function profileOf(user) { return typeof user.profile === 'string' ? JSON.parse(vault.open(user.profile, user.id)) : user.profile || {}; }
+function setPrivateData(user, phone, profile) {
+  user.phone = sealed(phone, user.id);
+  const text = JSON.stringify(profile);
+  user.profile = db.vaultCheck ? vault.seal(text, user.id) : profile;
+}
+async function sealStoredPhotos() {
+  if (!process.env.DATABASE_URL) {
+    const folder = path.join(DATA_DIR, 'photos');
+    for (const name of fs.existsSync(folder) ? fs.readdirSync(folder) : []) {
+      const content = fs.readFileSync(path.join(folder, name));
+      if (!vault.isSealed(content.toString('latin1', 0, 8))) fs.writeFileSync(path.join(folder, name), vault.seal(content.toString('base64'), path.parse(name).name), { mode: 0o600 });
+    }
+    return;
+  }
+  const sql = await neonSql();
+  for (const row of await sql`SELECT user_id, content FROM escala_app_photos`) {
+    if (!vault.isSealed(row.content)) await sql`UPDATE escala_app_photos SET content = ${vault.seal(row.content, row.user_id)} WHERE user_id = ${row.user_id} AND content = ${row.content}`;
+  }
 }
 
 async function readDatabase() {
@@ -167,7 +204,8 @@ async function persist() {
 
 // As fotos ficam fora do estado principal, que é lido inteiro a cada requisição.
 function photoFile(userId) { return path.join(DATA_DIR, 'photos', `${userId}.jpg`); }
-async function savePhoto(userId, content) {
+async function savePhoto(userId, photo) {
+  const content = photo && sealed(photo.toString('base64'), userId);
   if (!process.env.DATABASE_URL) {
     if (!content) { fs.rmSync(photoFile(userId), { force: true }); return; }
     fs.mkdirSync(path.dirname(photoFile(userId)), { recursive: true });
@@ -176,13 +214,13 @@ async function savePhoto(userId, content) {
   }
   const sql = await neonSql();
   if (!content) await sql`DELETE FROM escala_app_photos WHERE user_id = ${userId}`;
-  else await sql`INSERT INTO escala_app_photos (user_id, content) VALUES (${userId}, ${content.toString('base64')}) ON CONFLICT (user_id) DO UPDATE SET content = EXCLUDED.content`;
+  else await sql`INSERT INTO escala_app_photos (user_id, content) VALUES (${userId}, ${content}) ON CONFLICT (user_id) DO UPDATE SET content = EXCLUDED.content`;
 }
 async function loadPhoto(userId) {
-  if (!process.env.DATABASE_URL) return fs.existsSync(photoFile(userId)) ? fs.readFileSync(photoFile(userId)) : null;
+  if (!process.env.DATABASE_URL) return fs.existsSync(photoFile(userId)) ? Buffer.from(vault.open(fs.readFileSync(photoFile(userId), 'latin1'), userId), 'base64') : null;
   const sql = await neonSql();
   const rows = await sql`SELECT content FROM escala_app_photos WHERE user_id = ${userId}`;
-  return rows.length ? Buffer.from(rows[0].content, 'base64') : null;
+  return rows.length ? Buffer.from(vault.open(rows[0].content, userId), 'base64') : null;
 }
 function readPhoto(value) {
   const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(String(value || ''));
@@ -208,7 +246,7 @@ function rankIn(user, departmentId) { return user.role === 'ti' ? ACCESS_RANK.ti
 function publicUser(user, includePrivate = false, membership = membershipsOf(user)[0]) {
   const result = { id: user.id, name: user.name, departmentId: membership.departmentId, skills: membership.skills, role: membership.role, active: user.active !== false };
   if (includePrivate) Object.assign(result, {
-    phone: user.phone, username: user.username || '', hasLogin: Boolean(user.passwordHash), photo: user.photo || '', createdAt: user.createdAt, primary: membership.primary,
+    phone: phoneOf(user), username: user.username || '', hasLogin: Boolean(user.passwordHash), photo: user.photo || '', createdAt: user.createdAt, primary: membership.primary,
     organizations: membershipsOf(user).map(item => findDepartment(item.departmentId)?.name).filter(Boolean),
   });
   return result;
@@ -354,9 +392,10 @@ function readUsername(body, exceptId = '') {
   if (db.users.some(user => user.username === username && user.id !== exceptId)) throw badRequest('Esse login já está em uso.', 409);
   return username;
 }
-function readPassword(value) {
+function readPassword(value, username = '') {
   const password = String(value || '');
-  if (password.length < 6 || password.length > 100) throw badRequest('A senha deve ter pelo menos 6 caracteres.');
+  if (password.length < 8 || password.length > 200) throw badRequest('A senha precisa ter pelo menos 8 caracteres.');
+  if (WEAK_PASSWORDS.includes(password.toLowerCase()) || password.toLowerCase() === username) throw badRequest('Essa senha é fácil de adivinhar. Escolha outra.');
   return password;
 }
 function readSkills(value, departmentId, required = false) {
@@ -379,6 +418,12 @@ function passwordMatches(user, password) {
   const attempt = crypto.scryptSync(password, user.passwordSalt, 64);
   const expected = Buffer.from(user.passwordHash, 'hex');
   return attempt.length === expected.length && crypto.timingSafeEqual(attempt, expected);
+}
+const WEAK_PASSWORDS = ['admin', '123456', '12345678', '123456789', '1234567890', 'password', 'senha123', 'escala123', 'igreja123', 'iead1234'];
+const weakPasswordCache = new Map();
+function hasWeakPassword(user) {
+  if (!weakPasswordCache.has(user.passwordHash)) weakPasswordCache.set(user.passwordHash, [user.username, ...WEAK_PASSWORDS.slice(0, 3)].some(word => passwordMatches(user, word)));
+  return weakPasswordCache.get(user.passwordHash);
 }
 function readFunctions(value, current = []) {
   if (!Array.isArray(value) || !value.length) throw badRequest('Cadastre ao menos uma função.');
@@ -618,10 +663,11 @@ async function handleApi(req, res, url) {
     const problem = inviteProblem(invite);
     if (problem) return fail(res, 403, problem);
     const person = {
-      id: randomId('u'), name: readName(body), phone: readPhone(body, true), username: readUsername(body), departmentId: invite.departmentId,
-      skills: readSkills(body.skills, invite.departmentId, invite.role === 'member'), role: invite.role, active: true, createdAt: new Date().toISOString(), profile: readProfile(body),
+      id: randomId('u'), name: readName(body), username: readUsername(body), departmentId: invite.departmentId,
+      skills: readSkills(body.skills, invite.departmentId, invite.role === 'member'), role: invite.role, active: true, createdAt: new Date().toISOString(),
     };
-    setPassword(person, readPassword(body.password));
+    setPrivateData(person, readPhone(body, true), readProfile(body));
+    setPassword(person, readPassword(body.password, person.username));
     db.users.push(person);
     invite.uses++;
     await persist();
@@ -661,13 +707,12 @@ async function handleApi(req, res, url) {
   if (route === '/api/account' && method === 'PUT') {
     const body = await readBody(req);
     user.name = readName(body, user);
-    user.profile = readProfile(body, user.profile);
-    user.phone = readPhone(body, false);
+    setPrivateData(user, readPhone(body, false), readProfile(body, profileOf(user)));
     const username = body.username === undefined ? user.username : readUsername(body, user.id);
     if (body.newPassword || username !== user.username) {
       if (!passwordMatches(user, String(body.currentPassword || ''))) return fail(res, 403, 'Para mudar o login ou a senha, informe a senha atual correta.');
       user.username = username;
-      if (body.newPassword) setPassword(user, readPassword(body.newPassword));
+      if (body.newPassword) setPassword(user, readPassword(body.newPassword, user.username));
     }
     await persist();
     setSession(res, user);
@@ -681,10 +726,11 @@ async function handleApi(req, res, url) {
     if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
     const role = String(body.role || 'member');
     if (!assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode criar esse nível de acesso.');
-    const person = { id: randomId('u'), name: readName(body), phone: readPhone(body, false), username: '', departmentId, skills: readSkills(body.skills, departmentId), role, active: true, createdAt: new Date().toISOString(), profile: readProfile(body) };
+    const person = { id: randomId('u'), name: readName(body), username: '', departmentId, skills: readSkills(body.skills, departmentId), role, active: true, createdAt: new Date().toISOString() };
+    setPrivateData(person, readPhone(body, false), readProfile(body));
     if (body.username || body.password) {
       person.username = readUsername(body);
-      setPassword(person, readPassword(body.password));
+      setPassword(person, readPassword(body.password, person.username));
     } else if (role !== 'member') return fail(res, 400, 'Defina login e senha para quem vai administrar a escala.');
     db.users.push(person);
     await persist();
@@ -732,10 +778,9 @@ async function handleApi(req, res, url) {
       const skills = readSkills(body.skills, departmentId);
       if (level === 'full') {
         target.name = readName(body, target);
-        target.profile = readProfile(body, target.profile);
-        target.phone = readPhone(body, false);
+        setPrivateData(target, readPhone(body, false), readProfile(body, profileOf(target)));
         if (body.username || target.username || body.password) target.username = readUsername(body, target.id);
-        if (body.password) setPassword(target, readPassword(body.password));
+        if (body.password) setPassword(target, readPassword(body.password, target.username));
         if (target.username && !target.passwordHash) return fail(res, 400, 'Defina também uma senha para esse login.');
       }
       if (role !== 'member' && !target.passwordHash) return fail(res, 400, 'Defina login e senha para quem vai administrar a escala.');
@@ -750,12 +795,15 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { user: publicUser(target, true), released });
   }
 
-  // Documentos ficam fora da lista de pessoas: só saem quando alguém autorizado abre a ficha.
+  // A ficha sai do servidor só quando alguém autorizado abre, com RG e CPF mascarados; o número inteiro exige um segundo pedido.
   const profileRoute = route.match(/^\/api\/users\/([a-zA-Z0-9-]+)\/profile$/);
   if (profileRoute && method === 'GET') {
     const target = db.users.find(person => person.id === profileRoute[1]);
     if (!target || !canSeeCard(user, target)) return fail(res, 404, 'Ficha não encontrada.');
-    return sendJson(res, 200, target.profile || {});
+    if (target.id !== user.id && hasWeakPassword(user)) return fail(res, 403, 'Sua senha é fácil de adivinhar. Troque em Minha conta para poder ver as fichas.');
+    const profile = profileOf(target);
+    if (url.searchParams.get('documents') !== '1') for (const field of ['rg', 'cpf']) if (profile[field]) profile[field] = `••••••${profile[field].slice(-2)}`;
+    return sendJson(res, 200, profile);
   }
 
   const photoRoute = route.match(/^\/api\/users\/([a-zA-Z0-9-]+)\/photo$/);
@@ -763,7 +811,7 @@ async function handleApi(req, res, url) {
     const target = db.users.find(person => person.id === photoRoute[1]);
     const content = target?.photo && canSeeCard(user, target) ? await loadPhoto(target.id) : null;
     if (!content) return fail(res, 404, 'Foto não encontrada.');
-    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': content.length, 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': content.length, 'Cache-Control': 'private, max-age=604800', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff' });
     return res.end(content);
   }
 
@@ -1107,6 +1155,7 @@ function runExclusive(task) {
 }
 
 async function handler(req, res) {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (url.pathname.startsWith('/api/')) {
     try {

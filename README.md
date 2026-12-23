@@ -42,6 +42,13 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - **Copiar escala** gera o texto do mês publicado para colar no WhatsApp.
 - Cultos de domingo podem ser cadastrados em lote. Novos eventos começam às 18h30, e o horário pode ser alterado.
 
+## Proteção dos dados
+
+- Telefone, dados da ficha e fotos são gravados criptografados (AES-256-GCM, em `vault.js`). A chave sai de `SESSION_SECRET`, que fica só no Vercel. **Não troque nem perca `SESSION_SECRET`: sem ele esses dados não abrem.** Guarde uma cópia em lugar seguro.
+- A ficha só sai do servidor quando alguém autorizado a abre. RG e CPF vão mascarados até a pessoa tocar em **Mostrar RG e CPF**.
+- O que alguém autorizado vê na tela também aparece nas ferramentas do navegador dessa pessoa; a permissão é sempre conferida no servidor.
+- Os cabeçalhos de segurança ficam em `headers.js` e repetidos em `vercel.json`. Senhas novas têm ao menos 8 caracteres e não podem ser óbvias.
+
 ## Aparência
 
 - O modo noturno acompanha o aparelho até a pessoa escolher pelo botão de lua/sol. As cores dos dois temas ficam no início de `styles.css`.

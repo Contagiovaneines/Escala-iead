@@ -531,22 +531,26 @@ document.querySelectorAll('[data-profile-form]').forEach(box => {
     ? `<select id="${prefix}-${field.id}" data-profile-field="${field.id}"><option value="">Não informado</option>${field.options.map(option => `<option>${option}</option>`).join('')}</select>`
     : `<input id="${prefix}-${field.id}" data-profile-field="${field.id}" autocomplete="off" ${field.date ? `type="date" min="1900-01-01" max="${localDate()}"` : field.attrs} />`}</div>`).join('')}</div>`;
 });
-// Enquanto os dados não carregam, o formulário não envia a ficha, para não apagar o que já existe.
-async function loadProfileForm(prefix, userId = '') {
+// A ficha só é buscada quando a pessoa abre essa parte; sem buscar, o formulário não a envia e nada se apaga.
+function resetProfileForm(prefix, userId = '') {
   const box = document.querySelector(`[data-profile-form="${prefix}"]`);
-  const fields = box.querySelectorAll('[data-profile-field]');
   box.open = false;
   box.dataset.owner = userId;
-  delete box.dataset.ready;
-  fields.forEach(field => { field.value = ''; field.disabled = Boolean(userId); });
-  if (userId) {
-    let profile;
-    try { profile = await api(`/api/users/${userId}/profile`); } catch { return; }
-    if (box.dataset.owner !== userId) return;
-    fields.forEach(field => { const value = profile[field.dataset.profileField] || ''; field.value = field.dataset.profileField === 'cpf' ? formatCpf(value) : value; field.disabled = false; });
-  }
-  box.dataset.ready = '1';
+  if (userId) delete box.dataset.ready; else box.dataset.ready = '1';
+  box.querySelectorAll('[data-profile-field]').forEach(field => { field.value = ''; field.disabled = Boolean(userId); });
 }
+document.querySelectorAll('[data-profile-form]').forEach(box => box.addEventListener('toggle', async () => {
+  const userId = box.dataset.owner;
+  if (!box.open || box.dataset.ready || !userId) return;
+  let profile;
+  try { profile = await api(`/api/users/${userId}/profile?documents=1`); } catch (error) { toast(error.message); box.open = false; return; }
+  if (box.dataset.owner !== userId || !box.open) return;
+  box.querySelectorAll('[data-profile-field]').forEach(field => { const value = profile[field.dataset.profileField] || ''; field.value = field.dataset.profileField === 'cpf' ? formatCpf(value) : value; field.disabled = false; });
+  box.dataset.ready = '1';
+}));
+// Ao fechar, os dados saem da página.
+for (const prefix of ['account', 'person']) document.getElementById(`${prefix}-dialog`).addEventListener('close', () => { const box = document.querySelector(`[data-profile-form="${prefix}"]`); resetProfileForm(prefix, box.dataset.owner); });
+document.getElementById('card-dialog').addEventListener('close', () => { document.getElementById('person-card').innerHTML = ''; });
 function pickedProfile(prefix) {
   const box = document.querySelector(`[data-profile-form="${prefix}"]`);
   return box.dataset.ready ? Object.fromEntries([...box.querySelectorAll('[data-profile-field]')].map(field => [field.dataset.profileField, field.value])) : undefined;
@@ -568,7 +572,17 @@ async function openPersonCard(person) {
     }),
     ['Cadastro', person.createdAt ? new Intl.DateTimeFormat('pt-BR').format(new Date(person.createdAt)) : ''],
   ];
-  document.getElementById('person-card').innerHTML = `${avatar(person, 'photo-3x4')}<div><h3>${esc(person.name)}</h3><dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd${value ? '' : ' class="missing"'}>${esc(value || 'Não informado')}</dd></div>`).join('')}</dl></div>`;
+  document.getElementById('person-card').innerHTML = `${avatar(person, 'photo-3x4')}<div><h3>${esc(person.name)}</h3><dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd${value ? '' : ' class="missing"'}${label === 'RG' || label === 'CPF' ? ` data-document="${label.toLowerCase()}"` : ''}>${esc(value || 'Não informado')}</dd></div>`).join('')}</dl>${profile.rg || profile.cpf ? '<button type="button" class="small-action" id="show-documents">Mostrar RG e CPF</button>' : ''}</div>`;
+  document.getElementById('show-documents')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    try {
+      const { rg, cpf } = await api(`/api/users/${person.id}/profile?documents=1`);
+      if (!button.isConnected) return;
+      if (rg) document.querySelector('[data-document="rg"]').textContent = rg;
+      if (cpf) document.querySelector('[data-document="cpf"]').textContent = formatCpf(cpf);
+      button.remove();
+    } catch (error) { toast(error.message); }
+  });
   document.getElementById('card-dialog').showModal();
 }
 
@@ -636,7 +650,7 @@ function openPersonDialog(person = null) {
   role.value = person?.role || 'member';
   role.disabled = self;
   renderPersonSkills(person?.skills || []);
-  if (full) loadProfileForm('person', person?.id);
+  if (full) resetProfileForm('person', person?.id);
   document.getElementById('person-remove').hidden = !person || level === 'skills' || self;
   document.getElementById('person-save').textContent = person ? 'Salvar alterações' : 'Adicionar pessoa';
   document.getElementById('person-dialog').showModal();
@@ -787,7 +801,7 @@ function openAccountDialog() {
   document.getElementById('account-name').value = currentUser().name;
   document.getElementById('account-phone').value = currentUser().phone || '';
   document.getElementById('account-username').value = currentUser().username;
-  loadProfileForm('account', currentUser().id);
+  resetProfileForm('account', currentUser().id);
   renderAccountPhoto();
   renderMemberships();
   document.getElementById('account-dialog').showModal();
@@ -1025,14 +1039,14 @@ document.getElementById('login-form').addEventListener('submit', async event => 
   button.disabled = true;
   try {
     await api('/api/login', { method: 'POST', body: { username: document.getElementById('login-username').value, password: document.getElementById('login-password').value } });
-    const weakPassword = document.getElementById('login-password').value.length < 6;
+    const weakPassword = document.getElementById('login-password').value.length < 8;
     await loadApp();
     promptMissingData(weakPassword);
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
 });
 
-loadProfileForm('signup');
+resetProfileForm('signup');
 document.getElementById('signup-form').addEventListener('submit', async event => {
   event.preventDefault();
   const value = name => document.getElementById(`signup-${name}`).value;
