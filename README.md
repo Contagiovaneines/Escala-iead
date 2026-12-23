@@ -18,7 +18,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 |---|---|
 | TI | Tudo, em todas as organizações: criar organizações e contas de qualquer nível, inclusive administradores e outros TI |
 | Administrador | Adicionar, convidar, editar e remover membros e líderes, editar as funções e montar a escala da própria organização |
-| Líder | Convidar membros por link, confirmar pedidos de entrada, montar e publicar a escala e ajustar as funções dos membros da própria organização |
+| Líder | Convidar membros por link, confirmar pedidos de entrada, montar e publicar a escala, criar e editar as funções da organização e definir o que cada membro faz |
 | Membro | Ver a escala publicada e avisar quando não pode servir |
 
 ## Pessoas e convites

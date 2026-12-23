@@ -102,8 +102,28 @@ test('líder ajusta funções de membros, mas não outros dados', async () => {
   const changed = await leader('PUT', `/api/users/${guest.id}`, { name: 'Renomeada', skills: ['live', 'projector'] });
   assert.equal(changed.data.user.name, 'Pessoa Convidada');
   assert.deepEqual(changed.data.user.skills, ['live', 'projector']);
-  assert.equal((await leader('PUT', `/api/users/${guest.id}`, { skills: ['photo', 'live'] })).status, 400);
+  assert.deepEqual((await leader('PUT', `/api/users/${guest.id}`, { skills: ['photo', 'live', 'projector'] })).data.user.skills, ['photo', 'live', 'projector']);
+  await leader('PUT', `/api/users/${guest.id}`, { skills: ['live', 'projector'] });
   assert.equal((await leader('PUT', `/api/users/${guest.id}/active`, { active: false })).status, 403);
+});
+
+test('líder cria funções só na própria organização, sem mudar o nome dela', async () => {
+  const before = (await leader('GET', '/api/me')).data.departments[0];
+  const changed = await leader('PUT', '/api/organizations/multimedia', { name: 'Outro', functions: [...before.functions, { name: 'Som' }] });
+  assert.equal(changed.status, 200);
+  const after = (await leader('GET', '/api/me')).data.departments[0];
+  assert.deepEqual([after.name, after.functions.map(item => item.name)], ['Multimídia', ['Fotos', 'Live', 'Projetor', 'Som']]);
+  assert.equal((await leader('PUT', '/api/organizations/multimedia', { functions: before.functions })).status, 200);
+  assert.equal((await leader('PUT', `/api/organizations/${louvor.id}`, { functions: [{ name: 'Som' }] })).status, 403);
+  assert.equal((await leader('POST', '/api/organizations', { name: 'Nova', functions: [{ name: 'Som' }] })).status, 403);
+  assert.equal((await member('PUT', '/api/organizations/multimedia', { functions: before.functions })).status, 403);
+});
+
+test('cada organização só tem as próprias funções e pode ter equipe separada', async () => {
+  const org = (await ti('POST', '/api/organizations', { name: 'Apoio', functions: [{ name: 'Porta', exclusive: true }, { name: 'Som' }] })).data;
+  assert.deepEqual(org.functions.map(item => item.name), ['Porta', 'Som']);
+  assert.equal((await ti('POST', '/api/users', { name: 'Apoio Um', departmentId: org.id, skills: ['live'] })).status, 400);
+  assert.equal((await ti('POST', '/api/users', { name: 'Apoio Um', departmentId: org.id, skills: org.functions.map(item => item.id) })).status, 400);
 });
 
 test('escala completa: montar, publicar, ver como membro e remover pessoa', async () => {
@@ -303,7 +323,7 @@ test('migração tira os dados de demonstração, preserva os reais e guarda có
   const tiAccount = current.users.find(user => user.id === 'u-ti');
   fs.writeFileSync(STORE, JSON.stringify({
     demoVersion: 4,
-    departments: [{ id: 'multimedia', name: 'Multimídia' }, { id: 'louvor', name: 'Louvor (exemplo)' }],
+    departments: [{ id: 'multimedia', name: 'Multimídia', functions: [{ id: 'photo', name: 'Fotos', color: '#ba82df', exclusive: true }, { id: 'live', name: 'Live' }, { id: 'projector', name: 'Projetor' }] }, { id: 'louvor', name: 'Louvor (exemplo)' }],
     users: [tiAccount, { id: 'u-ana', username: 'ana', name: 'Ana Lima', departmentId: 'multimedia', skills: ['photo'], role: 'member' }, { id: 'u-louvor', username: 'louvor', name: 'Lucas', departmentId: 'louvor', skills: ['live'], role: 'member' }, { id: 'u-real', username: 'real', name: 'Pessoa Real', departmentId: 'multimedia', skills: ['live'], role: 'member' }],
     events: [{ id: 'e-ceia', name: 'Ceia', date: '2026-12-05', time: '18:30', departmentId: 'multimedia', assignments: {} }, { id: 'e-real', name: 'Culto', date: day(3), time: '18:30', departmentId: 'multimedia', assignments: { photo: 'u-ana', live: 'u-real' } }],
     availability: [], scales: { [`multimedia|${MONTH}`]: { departmentId: 'multimedia', month: MONTH, status: 'published' }, 'multimedia|2026-12': { departmentId: 'multimedia', month: '2026-12', status: 'published' } },
@@ -312,6 +332,7 @@ test('migração tira os dados de demonstração, preserva os reais e guarda có
   assert.deepEqual(data.users.map(user => user.id).sort(), ['u-real', 'u-ti']);
   assert.deepEqual(data.departments.map(item => item.id), ['multimedia']);
   assert.equal(data.departments[0].functions.length, 3);
+  assert.equal(data.departments[0].functions[0].exclusive, false);
   assert.deepEqual(data.events.map(event => event.assignments), [{ photo: '', live: 'u-real' }]);
   assert.deepEqual(data.scales.map(scale => scale.status), ['draft']);
   assert.equal(JSON.parse(fs.readFileSync(STORE, 'utf8')).demoVersion, 4);

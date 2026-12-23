@@ -244,7 +244,7 @@ function skillPicker(departmentId, functions, selected = []) {
 }
 function skillHelp(functions) {
   const names = functions.filter(item => item.exclusive).map(item => item.name);
-  return names.length ? `${names.join(', ')}: equipe separada, não combina com outras funções.` : 'Marque todas as funções que a pessoa faz.';
+  return names.length ? `${names.join(', ')}: equipe separada, não combina com outras funções.` : functions.length > 1 ? 'Pode marcar mais de uma.' : '';
 }
 function pickedSkills(container) { return [...container.querySelectorAll('input[name="skills"]:checked')].map(input => input.value); }
 document.addEventListener('change', event => {
@@ -282,7 +282,7 @@ async function loadApp() {
   document.getElementById('app-shell').hidden = false;
   if (!data.departments.some(department => department.id === appState.departmentId)) appState.departmentId = data.user.departmentId;
   if (!data.isManager && !['schedule', 'availability'].includes(appState.view)) appState.view = 'schedule';
-  if (!data.canInvite && appState.view === 'organizations') appState.view = 'schedule';
+  if (!data.isManager && appState.view === 'organizations') appState.view = 'schedule';
   setConnected(true);
   render();
   syncConflictState();
@@ -743,8 +743,7 @@ function renderInvites() {
 
 function renderOrganizations() {
   const list = document.getElementById('organization-list');
-  if (!appState.data.canInvite) { list.innerHTML = ''; return; }
-  list.innerHTML = appState.data.departments.filter(department => isAdmin(department.id)).map(department => {
+  list.innerHTML = appState.data.departments.filter(department => isManager(department.id)).map(department => {
     const people = appState.data.users.filter(person => person.departmentId === department.id && person.active).length;
     return `<article class="event-row"><div class="event-row-copy"><strong>${esc(department.name)}</strong><small>${people} pessoa${people === 1 ? '' : 's'}</small><span class="team-skills">${department.functions.map(item => `<i class="mini-role">${dot(item.color)}${esc(item.name)}</i>`).join('')}</span></div><div class="event-row-actions"><button class="small-action" data-edit-organization="${esc(department.id)}">Editar funções</button>${appState.data.canManageOrganizations ? `<button class="small-action danger" data-delete-organization="${esc(department.id)}">Excluir</button>` : ''}</div></article>`;
   }).join('');
@@ -771,6 +770,7 @@ function openOrganizationDialog(department = null, targetSelectId = '') {
   appState.editingOrganizationId = department?.id || null;
   document.getElementById('organization-dialog-title').textContent = department ? 'Editar organização' : 'Nova organização';
   document.getElementById('organization-name').value = department?.name || '';
+  document.getElementById('organization-name').disabled = Boolean(department) && !isAdmin(department.id);
   document.getElementById('function-rows').innerHTML = '';
   if (department) department.functions.forEach(addFunctionRow); else addFunctionRow();
   document.getElementById('organization-dialog').showModal();

@@ -12,12 +12,12 @@ const PORT = Number(process.env.PORT || 4173);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 // A versão anterior do app refaz as escalas se não achar este número; mantê-lo permite voltar atrás ou usar as duas no mesmo banco.
 const LEGACY_DEMO_VERSION = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_FUNCTIONS = [
-  { id: 'photo', name: 'Fotos', color: '#ba82df', exclusive: true },
+  { id: 'photo', name: 'Fotos', color: '#ba82df', exclusive: false },
   { id: 'live', name: 'Live', color: '#4da889', exclusive: false },
   { id: 'projector', name: 'Projetor', color: '#e0a644', exclusive: false },
 ];
@@ -91,6 +91,8 @@ function migrateDatabase(database) {
   }
   for (const dept of database.departments) dept.functions ||= structuredClone(DEFAULT_FUNCTIONS);
   for (const user of database.users) { user.active ??= true; user.skills ||= []; }
+  // Fotos era equipe separada; agora combina com Live e Projetor.
+  if ((database.schemaVersion || 0) < 6) for (const item of database.departments.find(dept => dept.id === 'multimedia')?.functions || []) if (item.id === 'photo') item.exclusive = false;
   database.demoVersion = LEGACY_DEMO_VERSION;
   database.schemaVersion = SCHEMA_VERSION;
 }
@@ -902,7 +904,7 @@ async function handleApi(req, res, url) {
     const department = organizationRoute[1] ? findDepartment(organizationRoute[1]) : null;
     if (organizationRoute[1] && !department) return fail(res, 404, 'Organização não encontrada.');
     if (method === 'PUT' && department) {
-      if (!canAdminDepartment(user, department.id)) return fail(res, 403, 'Só administrador ou TI pode alterar a organização.');
+      if (!canManageDepartment(user, department.id)) return fail(res, 403, 'Só líder, administrador ou TI pode alterar as funções.');
     } else if (user.role !== 'ti') return fail(res, 403, 'Só TI pode criar ou excluir organizações.');
 
     if (method === 'DELETE' && department) {
@@ -917,7 +919,8 @@ async function handleApi(req, res, url) {
 
     if ((method === 'POST') === Boolean(department)) return fail(res, 405, 'Método não permitido.');
     const body = await readBody(req);
-    const name = String(body.name || '').trim();
+    // O líder cuida das funções; o nome da organização fica com administrador e TI.
+    const name = department && !canAdminDepartment(user, department.id) ? department.name : String(body.name || '').trim();
     if (name.length < 2 || name.length > 50) return fail(res, 400, 'O nome da organização deve ter de 2 a 50 caracteres.');
     if (db.departments.some(entry => entry !== department && entry.name.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))) return fail(res, 409, 'Já existe uma organização com esse nome.');
     const functions = readFunctions(body.functions, department?.functions);
