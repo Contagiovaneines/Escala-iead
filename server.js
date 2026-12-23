@@ -20,6 +20,7 @@ const DEFAULT_FUNCTIONS = [
 ];
 const FUNCTION_COLORS = ['#ba82df', '#4da889', '#e0a644', '#4f7be8', '#d9707f', '#3aa6b9', '#8a9a3b', '#c2703d', '#7a6bd6', '#5f7186'];
 const ACCESS_RANK = { member: 0, leader: 1, admin: 2, ti: 3 };
+const MAX_PHOTO_BYTES = 200 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
@@ -127,6 +128,7 @@ async function refreshDatabase() {
   if (!neonSchemaReady) {
     await sql`CREATE TABLE IF NOT EXISTS escala_app_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, version bigint NOT NULL DEFAULT 1)`;
     await sql`CREATE TABLE IF NOT EXISTS escala_app_backup (schema_version integer PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
+    await sql`CREATE TABLE IF NOT EXISTS escala_app_photos (user_id text PRIMARY KEY, content text NOT NULL)`;
     neonSchemaReady = true;
   }
   let rows = await sql`SELECT payload, version FROM escala_app_state WHERE id = 1`;
@@ -152,32 +154,90 @@ async function persist() {
   dbVersion = Number(rows[0].version);
 }
 
-function publicUser(user, includePrivate = false) {
-  const result = { id: user.id, name: user.name, departmentId: user.departmentId, skills: user.skills, role: user.role, active: user.active !== false };
-  if (includePrivate) Object.assign(result, { phone: user.phone, username: user.username || '', hasLogin: Boolean(user.passwordHash) });
+// As fotos ficam fora do estado principal, que é lido inteiro a cada requisição.
+function photoFile(userId) { return path.join(DATA_DIR, 'photos', `${userId}.jpg`); }
+async function savePhoto(userId, content) {
+  if (!process.env.DATABASE_URL) {
+    if (!content) { fs.rmSync(photoFile(userId), { force: true }); return; }
+    fs.mkdirSync(path.dirname(photoFile(userId)), { recursive: true });
+    fs.writeFileSync(photoFile(userId), content, { mode: 0o600 });
+    return;
+  }
+  const sql = await neonSql();
+  if (!content) await sql`DELETE FROM escala_app_photos WHERE user_id = ${userId}`;
+  else await sql`INSERT INTO escala_app_photos (user_id, content) VALUES (${userId}, ${content.toString('base64')}) ON CONFLICT (user_id) DO UPDATE SET content = EXCLUDED.content`;
+}
+async function loadPhoto(userId) {
+  if (!process.env.DATABASE_URL) return fs.existsSync(photoFile(userId)) ? fs.readFileSync(photoFile(userId)) : null;
+  const sql = await neonSql();
+  const rows = await sql`SELECT content FROM escala_app_photos WHERE user_id = ${userId}`;
+  return rows.length ? Buffer.from(rows[0].content, 'base64') : null;
+}
+function readPhoto(value) {
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(String(value || ''));
+  const content = match && Buffer.from(match[1], 'base64');
+  if (!content || content[0] !== 0xff || content[1] !== 0xd8 || content[2] !== 0xff) throw badRequest('Envie uma foto válida.');
+  if (content.length > MAX_PHOTO_BYTES) throw badRequest('A foto ficou muito grande. Escolha outra.', 413);
+  return content;
+}
+
+// A organização principal fica em departmentId/role/skills; as demais, em `extra`, onde só valem depois de aprovadas.
+function membershipsOf(user) {
+  return [{ departmentId: user.departmentId, role: user.role, skills: user.skills, primary: true },
+    ...(user.extra || []).filter(item => item.status === 'active').map(item => ({ departmentId: item.departmentId, role: user.role === 'ti' ? 'ti' : item.role, skills: item.skills, primary: false }))];
+}
+function membershipOf(user, departmentId) { return membershipsOf(user).find(item => item.departmentId === departmentId); }
+function pendingOf(user) { return (user.extra || []).filter(item => item.status === 'pending'); }
+function setSkills(user, departmentId, skills) {
+  if (user.departmentId === departmentId) user.skills = skills;
+  else user.extra.find(item => item.departmentId === departmentId).skills = skills;
+}
+function rankIn(user, departmentId) { return user.role === 'ti' ? ACCESS_RANK.ti : ACCESS_RANK[membershipOf(user, departmentId)?.role] ?? -1; }
+
+function publicUser(user, includePrivate = false, membership = membershipsOf(user)[0]) {
+  const result = { id: user.id, name: user.name, departmentId: membership.departmentId, skills: membership.skills, role: membership.role, active: user.active !== false };
+  if (includePrivate) Object.assign(result, {
+    phone: user.phone, username: user.username || '', hasLogin: Boolean(user.passwordHash), photo: user.photo || '', createdAt: user.createdAt, primary: membership.primary,
+    organizations: membershipsOf(user).map(item => findDepartment(item.departmentId)?.name).filter(Boolean),
+  });
   return result;
 }
 
 function isActive(user) { return user.active !== false; }
-function isManager(user) { return ['ti', 'admin', 'leader'].includes(user.role); }
-function canInvite(user) { return ['ti', 'admin'].includes(user.role); }
-function canManageDepartment(user, departmentId) { return isManager(user) && (user.role === 'ti' || user.departmentId === departmentId); }
-function assignableRoles(user) { return user.role === 'ti' ? ['member', 'leader', 'admin', 'ti'] : user.role === 'admin' ? ['member', 'leader'] : []; }
-// 'full' edita o cadastro inteiro; 'skills' só as funções que a pessoa exerce.
-function editLevel(actor, target) {
+function isManager(user) { return membershipsOf(user).some(item => ACCESS_RANK[item.role] >= ACCESS_RANK.leader); }
+function canInvite(user) { return membershipsOf(user).some(item => ACCESS_RANK[item.role] >= ACCESS_RANK.admin); }
+function canManageDepartment(user, departmentId) { return rankIn(user, departmentId) >= ACCESS_RANK.leader; }
+function canAdminDepartment(user, departmentId) { return rankIn(user, departmentId) >= ACCESS_RANK.admin; }
+function canManagePerson(user, person) { return membershipsOf(person).some(item => canManageDepartment(user, item.departmentId)); }
+function canSeePhoto(user, person) { return user.id === person.id || canManagePerson(user, person) || pendingOf(person).some(item => canManageDepartment(user, item.departmentId)); }
+function assignableRoles(user) { return user.role === 'ti' ? ['member', 'leader', 'admin', 'ti'] : canInvite(user) ? ['member', 'leader'] : []; }
+// 'full' edita o cadastro inteiro (inclusive senha); 'membership', nível e funções nesta organização; 'skills', só as funções.
+function editLevel(actor, target, departmentId) {
+  if (!membershipOf(target, departmentId)) return null;
   if (actor.role === 'ti') return 'full';
-  if (!isManager(actor) || actor.departmentId !== target.departmentId) return null;
+  if (!canManageDepartment(actor, departmentId)) return null;
   if (actor.id === target.id) return 'skills';
-  if (actor.role === 'admin' && ACCESS_RANK[target.role] < ACCESS_RANK.admin) return 'full';
-  return actor.role === 'leader' && target.role === 'member' ? 'skills' : null;
+  const targetRank = rankIn(target, departmentId);
+  if (canAdminDepartment(actor, departmentId) && targetRank < ACCESS_RANK.admin) {
+    // Quem define a senha entra na conta: só pode se também manda onde essa pessoa tem acesso de gestão.
+    const controlsAccess = membershipsOf(target).every(item => item.role === 'member' || (canAdminDepartment(actor, item.departmentId) && ACCESS_RANK[item.role] < ACCESS_RANK.admin));
+    return target.departmentId === departmentId && controlsAccess ? 'full' : 'membership';
+  }
+  return targetRank === ACCESS_RANK.member ? 'skills' : null;
 }
+function rankName(user, departmentId) { return user.role === 'ti' ? 'ti' : membershipOf(user, departmentId)?.role; }
 function findDepartment(id) { return db.departments.find(dept => dept.id === id); }
 function rolesOf(departmentId) { return (findDepartment(departmentId)?.functions || []).map(item => item.id); }
-function peopleOf(departmentId) { return db.users.filter(person => person.departmentId === departmentId && isActive(person)); }
+function peopleOf(departmentId) {
+  return db.users.filter(isActive).flatMap(person => {
+    const membership = membershipOf(person, departmentId);
+    return membership ? [{ id: person.id, name: person.name, departmentId, skills: membership.skills }] : [];
+  });
+}
 function scaleKey(departmentId, month) { return `${departmentId}|${month}`; }
 function defaultResponsible(departmentId) {
-  const managers = db.users.filter(person => isActive(person) && isManager(person));
-  return (managers.find(person => person.departmentId === departmentId && person.role !== 'ti') || managers.find(person => person.role === 'ti'))?.id || null;
+  const managers = db.users.filter(person => isActive(person) && canManageDepartment(person, departmentId));
+  return (managers.find(person => person.role !== 'ti') || managers.find(person => person.role === 'ti'))?.id || null;
 }
 function getScale(departmentId, month) {
   const key = scaleKey(departmentId, month);
@@ -189,6 +249,10 @@ function eventMonth(event) { return event.date.slice(0, 7); }
 function assignedElsewhere(userId, event, role) {
   return db.events.some(other => other.date === event.date && other.departmentId === event.departmentId && rolesOf(event.departmentId).some(otherRole => !(other.id === event.id && otherRole === role) && other.assignments?.[otherRole] === userId));
 }
+function busyElsewhere(departmentId) {
+  return db.events.filter(event => event.departmentId !== departmentId).flatMap(event => rolesOf(event.departmentId).filter(role => event.assignments?.[role]).map(role => ({ userId: event.assignments[role], date: event.date, departmentId: event.departmentId })));
+}
+function blocksFor(departmentId) { return [...db.availability, ...busyElsewhere(departmentId)]; }
 function unavailable(userId, date) { return db.availability.some(item => item.userId === userId && item.date === date); }
 function saoPauloDate() {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
@@ -209,7 +273,7 @@ function releaseInvalidAssignments(person) {
     if (event.date < saoPauloDate()) continue;
     for (const [role, personId] of Object.entries(event.assignments || {})) {
       if (personId !== person.id) continue;
-      if (isActive(person) && person.departmentId === event.departmentId && person.skills.includes(role)) continue;
+      if (isActive(person) && membershipOf(person, event.departmentId)?.skills.includes(role)) continue;
       event.assignments[role] = '';
       markDraft(event.departmentId, eventMonth(event));
       released++;
@@ -223,6 +287,7 @@ function badRequest(message, status = 400) { return Object.assign(new Error(mess
 function readName(body) {
   const name = String(body.name || '').trim();
   if (name.length < 2 || name.length > 80) throw badRequest('Informe o nome completo.');
+  if (name.split(/\s+/).length < 2) throw badRequest('Informe o nome completo, com nome e sobrenome.');
   return name;
 }
 function readPhone(body, required) {
@@ -290,7 +355,7 @@ function inviteProblem(invite) {
   return null;
 }
 function canSeeInvite(user, invite) {
-  return canInvite(user) && canManageDepartment(user, invite.departmentId) && assignableRoles(user).includes(invite.role);
+  return canAdminDepartment(user, invite.departmentId) && assignableRoles(user).includes(invite.role);
 }
 
 function loginKey(req, username) {
@@ -375,23 +440,35 @@ function readBody(req) {
 }
 
 function scopedBootstrap(user) {
-  const manager = isManager(user);
-  const inScope = departmentId => user.role === 'ti' || departmentId === user.departmentId;
+  const inScope = departmentId => user.role === 'ti' || Boolean(membershipOf(user, departmentId));
+  const manages = departmentId => canManageDepartment(user, departmentId);
   const isPublished = (departmentId, month) => db.scales[scaleKey(departmentId, month)]?.status === 'published';
-  const visibleUsers = db.users.filter(person => inScope(person.departmentId) || (manager && person.role === 'ti'));
+  const departments = db.departments.filter(dept => inScope(dept.id));
+  const rows = db.users.flatMap(person => membershipsOf(person).filter(item => inScope(item.departmentId)).map(item => ({
+    ...publicUser(person, manages(item.departmentId), item), ...(manages(item.departmentId) ? { editLevel: editLevel(user, person, item.departmentId) } : {}),
+  })));
+  // Quem monta a escala pode indicar um TI como responsável, mesmo de outra organização.
+  if (isManager(user)) for (const person of db.users) if (person.role === 'ti' && !rows.some(row => row.id === person.id)) rows.push(publicUser(person));
   return {
-    user: { ...publicUser(user, true) },
-    departments: db.departments.filter(dept => inScope(dept.id)),
-    users: visibleUsers.map(person => ({ ...publicUser(person, manager && inScope(person.departmentId)), ...(manager ? { editLevel: editLevel(user, person) } : {}) })),
-    events: db.events.filter(event => inScope(event.departmentId) && (manager || isPublished(event.departmentId, eventMonth(event)))),
-    scales: Object.values(db.scales).filter(scale => inScope(scale.departmentId) && (manager || scale.status === 'published')),
+    user: {
+      ...publicUser(user, true),
+      memberships: [...membershipsOf(user).map(item => ({ ...item, status: 'active' })), ...pendingOf(user).map(({ departmentId, skills }) => ({ departmentId, skills, status: 'pending' }))]
+        .map(item => ({ ...item, name: findDepartment(item.departmentId)?.name || '' })),
+    },
+    departments,
+    access: Object.fromEntries(departments.map(dept => [dept.id, user.role === 'ti' ? 'ti' : membershipOf(user, dept.id).role])),
+    organizations: db.departments.map(({ id, name, functions }) => ({ id, name, functions })),
+    users: rows,
+    requests: db.users.filter(isActive).flatMap(person => pendingOf(person).filter(item => manages(item.departmentId)).map(item => ({ ...publicUser(person, true), departmentId: item.departmentId, skills: item.skills, role: 'member', requestedAt: item.requestedAt }))),
+    events: db.events.filter(event => inScope(event.departmentId) && (manages(event.departmentId) || isPublished(event.departmentId, eventMonth(event)))),
+    scales: Object.values(db.scales).filter(scale => inScope(scale.departmentId) && (manages(scale.departmentId) || scale.status === 'published')),
     availability: db.availability.flatMap(item => {
       const person = db.users.find(entry => entry.id === item.userId);
-      if (!person || !(item.userId === user.id || (manager && inScope(person.departmentId)))) return [];
-      return [{ ...item, user: publicUser(person) }];
+      if (!person || !(item.userId === user.id || canManagePerson(user, person))) return [];
+      return [{ ...item, canResolve: canManagePerson(user, person), user: { ...publicUser(person), photo: canSeePhoto(user, person) ? person.photo || '' : '', organizations: membershipsOf(person).filter(entry => inScope(entry.departmentId)).map(entry => findDepartment(entry.departmentId)?.name) } }];
     }),
     invites: db.invites.filter(invite => canSeeInvite(user, invite) && !inviteProblem(invite)),
-    isManager: manager,
+    isManager: isManager(user),
     canInvite: canInvite(user),
     canManageOrganizations: user.role === 'ti',
     assignableRoles: assignableRoles(user),
@@ -491,7 +568,7 @@ async function handleApi(req, res, url) {
     if (!canInvite(user)) return fail(res, 403, 'Só administrador ou TI pode acrescentar pessoas.');
     const body = await readBody(req);
     const departmentId = String(body.departmentId || user.departmentId);
-    if (!findDepartment(departmentId) || !canManageDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+    if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
     const role = String(body.role || 'member');
     if (!assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode criar esse nível de acesso.');
     const person = { id: randomId('u'), name: readName(body), phone: readPhone(body, false), username: '', departmentId, skills: readSkills(body.skills, departmentId), role, active: true, createdAt: new Date().toISOString() };
@@ -508,31 +585,51 @@ async function handleApi(req, res, url) {
   if (userRoute && method === 'PUT') {
     const target = db.users.find(person => person.id === userRoute[1]);
     if (!target) return fail(res, 404, 'Pessoa não encontrada.');
-    const level = editLevel(user, target);
-    if (!level) return fail(res, 403, 'Você não pode alterar essa pessoa.');
     const body = await readBody(req);
+    const membershipId = String(body.membershipId || target.departmentId);
+    const level = editLevel(user, target, membershipId);
+    if (!level) return fail(res, 403, 'Você não pode alterar essa pessoa.');
+    const primary = membershipId === target.departmentId;
     if (userRoute[2]) {
-      if (level !== 'full') return fail(res, 403, 'Só administrador ou TI pode remover pessoas.');
-      if (target.id === user.id) return fail(res, 409, 'Você não pode remover a própria conta.');
-      target.active = Boolean(body.active);
-      target.sessionVersion = (target.sessionVersion || 0) + 1;
+      if (level === 'skills') return fail(res, 403, 'Só administrador ou TI pode remover pessoas.');
+      if (target.id === user.id && primary) return fail(res, 409, 'Você não pode remover a própria conta.');
+      const others = membershipsOf(target).filter(item => !item.primary);
+      if (body.active) {
+        if (level !== 'full') return fail(res, 403, 'Você não pode reativar essa pessoa.');
+        target.active = true;
+      } else if (!primary) target.extra = target.extra.filter(item => item.departmentId !== membershipId);
+      else if (others.length && target.role !== 'ti') {
+        // Continua nas outras organizações: a próxima vira a principal.
+        const [next] = others;
+        Object.assign(target, { departmentId: next.departmentId, role: next.role, skills: next.skills });
+        target.extra = target.extra.filter(item => item.departmentId !== next.departmentId);
+      } else {
+        target.active = false;
+        target.extra = [];
+        target.sessionVersion = (target.sessionVersion || 0) + 1;
+      }
     } else if (level === 'skills') {
-      target.skills = readSkills(body.skills, target.departmentId);
+      setSkills(target, membershipId, readSkills(body.skills, membershipId));
     } else {
-      const departmentId = String(body.departmentId || target.departmentId);
-      if (!findDepartment(departmentId) || !canManageDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
-      const role = String(body.role || target.role);
-      if (target.id === user.id && role !== user.role) return fail(res, 409, 'Você não pode mudar o próprio nível de acesso.');
+      const departmentId = primary && level === 'full' ? String(body.departmentId || membershipId) : membershipId;
+      if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+      const role = String(body.role || membershipOf(target, membershipId).role);
+      if (target.id === user.id && role !== rankName(user, membershipId)) return fail(res, 409, 'Você não pode mudar o próprio nível de acesso.');
       if (!assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode definir esse nível de acesso.');
-      target.name = readName(body);
-      target.phone = readPhone(body, false);
-      target.skills = readSkills(body.skills, departmentId);
-      target.departmentId = departmentId;
-      if (body.username || target.username || body.password) target.username = readUsername(body, target.id);
-      if (body.password) setPassword(target, readPassword(body.password));
-      if (target.username && !target.passwordHash) return fail(res, 400, 'Defina também uma senha para esse login.');
+      if (!primary && role === 'ti' && target.role !== 'ti') return fail(res, 400, 'Defina o acesso de TI na organização principal da pessoa.');
+      const skills = readSkills(body.skills, departmentId);
+      if (level === 'full') {
+        target.name = readName(body);
+        target.phone = readPhone(body, false);
+        if (body.username || target.username || body.password) target.username = readUsername(body, target.id);
+        if (body.password) setPassword(target, readPassword(body.password));
+        if (target.username && !target.passwordHash) return fail(res, 400, 'Defina também uma senha para esse login.');
+      }
       if (role !== 'member' && !target.passwordHash) return fail(res, 400, 'Defina login e senha para quem vai administrar a escala.');
-      target.role = role;
+      if (primary) {
+        if (departmentId !== target.departmentId) target.extra = (target.extra || []).filter(item => item.departmentId !== departmentId);
+        Object.assign(target, { departmentId, skills, role });
+      } else Object.assign(target.extra.find(item => item.departmentId === membershipId), { skills, role: target.role === 'ti' ? 'member' : role });
     }
     const released = releaseInvalidAssignments(target);
     await persist();
@@ -540,11 +637,63 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { user: publicUser(target, true), released });
   }
 
+  const photoRoute = route.match(/^\/api\/users\/([a-zA-Z0-9-]+)\/photo$/);
+  if (photoRoute && method === 'GET') {
+    const target = db.users.find(person => person.id === photoRoute[1]);
+    const content = target?.photo && canSeePhoto(user, target) ? await loadPhoto(target.id) : null;
+    if (!content) return fail(res, 404, 'Foto não encontrada.');
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': content.length, 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(content);
+  }
+
+  if (route === '/api/account/photo' && method === 'PUT') {
+    const body = await readBody(req);
+    const content = body.image ? readPhoto(body.image) : null;
+    await savePhoto(user.id, content);
+    user.photo = content ? randomId('p') : '';
+    await persist();
+    return sendJson(res, 200, { photo: user.photo });
+  }
+
+  if (route === '/api/memberships' && method === 'POST') {
+    const body = await readBody(req);
+    const departmentId = String(body.departmentId || '');
+    if (!findDepartment(departmentId)) return fail(res, 400, 'Escolha uma organização.');
+    if (user.departmentId === departmentId || user.extra?.some(item => item.departmentId === departmentId)) return fail(res, 409, 'Você já está ou já pediu para entrar nessa organização.');
+    const skills = readSkills(body.skills, departmentId, true);
+    // O TI já administra todas as organizações; para os demais, alguém da gestão confirma antes.
+    const status = user.role === 'ti' ? 'active' : 'pending';
+    user.extra = [...(user.extra || []), { departmentId, skills, role: 'member', status, requestedAt: new Date().toISOString() }];
+    await persist();
+    return sendJson(res, 201, { status });
+  }
+
+  const membershipRoute = route.match(/^\/api\/memberships\/([a-zA-Z0-9-]+)(?:\/([a-zA-Z0-9-]+))?$/);
+  if (membershipRoute && method === 'DELETE' && !membershipRoute[2]) {
+    if (!user.extra?.some(item => item.departmentId === membershipRoute[1])) return fail(res, 404, 'Só dá para sair de uma organização adicional. Para sair da principal, fale com a gestão.');
+    user.extra = user.extra.filter(item => item.departmentId !== membershipRoute[1]);
+    const released = releaseInvalidAssignments(user);
+    await persist();
+    return sendJson(res, 200, { released });
+  }
+  if (membershipRoute && method === 'PUT' && membershipRoute[2]) {
+    const [, departmentId, userId] = membershipRoute;
+    if (!canManageDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+    const target = db.users.find(person => person.id === userId && isActive(person));
+    const request = target && pendingOf(target).find(item => item.departmentId === departmentId);
+    if (!request) return fail(res, 404, 'Esse pedido não existe mais.');
+    const body = await readBody(req);
+    if (body.approve === true) Object.assign(request, { status: 'active', role: 'member', approvedById: user.id, approvedAt: new Date().toISOString() });
+    else target.extra = target.extra.filter(item => item !== request);
+    await persist();
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (route === '/api/invites' && method === 'POST') {
     if (!canInvite(user)) return fail(res, 403, 'Só administrador ou TI pode convidar pessoas.');
     const body = await readBody(req);
     const departmentId = String(body.departmentId || user.departmentId);
-    if (!findDepartment(departmentId) || !canManageDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+    if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
     const role = String(body.role || 'member');
     if (role === 'ti' || !assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode convidar para esse nível de acesso.');
     const days = [1, 7, 30].includes(Number(body.days)) ? Number(body.days) : 7;
@@ -570,13 +719,14 @@ async function handleApi(req, res, url) {
     const department = organizationRoute[1] ? findDepartment(organizationRoute[1]) : null;
     if (organizationRoute[1] && !department) return fail(res, 404, 'Organização não encontrada.');
     if (method === 'PUT' && department) {
-      if (!canInvite(user) || !canManageDepartment(user, department.id)) return fail(res, 403, 'Só administrador ou TI pode alterar a organização.');
+      if (!canAdminDepartment(user, department.id)) return fail(res, 403, 'Só administrador ou TI pode alterar a organização.');
     } else if (user.role !== 'ti') return fail(res, 403, 'Só TI pode criar ou excluir organizações.');
 
     if (method === 'DELETE' && department) {
-      if (db.users.some(person => person.departmentId === department.id) || db.events.some(event => event.departmentId === department.id)) return fail(res, 409, 'Essa organização tem pessoas ou eventos. Mova as pessoas e exclua os eventos antes.');
+      if (db.users.some(person => membershipOf(person, department.id)) || db.events.some(event => event.departmentId === department.id)) return fail(res, 409, 'Essa organização tem pessoas ou eventos. Mova as pessoas e exclua os eventos antes.');
       db.departments = db.departments.filter(entry => entry !== department);
       db.invites = db.invites.filter(invite => invite.departmentId !== department.id);
+      for (const person of db.users) if (person.extra) person.extra = person.extra.filter(item => item.departmentId !== department.id);
       for (const [key, scale] of Object.entries(db.scales)) if (scale.departmentId === department.id) delete db.scales[key];
       await persist();
       return sendJson(res, 200, { ok: true });
@@ -597,8 +747,10 @@ async function handleApi(req, res, url) {
     department.name = name;
     department.functions = functions;
     let released = 0;
-    for (const person of db.users.filter(entry => entry.departmentId === department.id)) {
-      person.skills = person.skills.filter(skill => functions.some(item => item.id === skill));
+    const keep = skill => functions.some(item => item.id === skill);
+    for (const person of db.users) {
+      if (person.departmentId === department.id) person.skills = person.skills.filter(keep);
+      for (const item of person.extra || []) if (item.departmentId === department.id) item.skills = item.skills.filter(keep);
       released += releaseInvalidAssignments(person);
     }
     await persist();
@@ -640,7 +792,7 @@ async function handleApi(req, res, url) {
     markDraft(event.departmentId, eventMonth(event));
     for (const role of rolesOf(event.departmentId)) {
       const personId = event.assignments[role];
-      if (personId && (assignedElsewhere(personId, event, role) || unavailable(personId, event.date))) event.assignments[role] = '';
+      if (personId && (assignedElsewhere(personId, event, role) || blocksFor(event.departmentId).some(item => item.userId === personId && item.date === event.date))) event.assignments[role] = '';
     }
     await persist();
     return sendJson(res, 200, event);
@@ -669,18 +821,20 @@ async function handleApi(req, res, url) {
     let replacement = '';
     if (personId) {
       const person = db.users.find(entry => entry.id === personId);
-      if (!person || !isActive(person) || person.departmentId !== event.departmentId || !person.skills.includes(role)) return fail(res, 400, 'Essa pessoa não está habilitada para essa função nesta organização.');
+      if (!person || !isActive(person) || !membershipOf(person, event.departmentId)?.skills.includes(role)) return fail(res, 400, 'Essa pessoa não está habilitada para essa função nesta organização.');
       if (assignedElsewhere(person.id, event, role)) return fail(res, 409, 'Essa pessoa já está em outra função na mesma data.');
+      const busy = busyElsewhere(event.departmentId).find(item => item.userId === person.id && item.date === event.date);
+      if (busy) return fail(res, 409, `${person.name} já está na escala de ${findDepartment(busy.departmentId)?.name} nessa data.`);
       if (unavailable(person.id, event.date)) return fail(res, 409, 'Essa pessoa avisou que não pode servir nessa data.');
       replacement = personId;
-    } else replacement = nextCandidate({ event, role, people: peopleOf(event.departmentId), roles: rolesOf(event.departmentId), events: db.events, availability: db.availability, excludeUserId: previousPersonId });
+    } else replacement = nextCandidate({ event, role, people: peopleOf(event.departmentId), roles: rolesOf(event.departmentId), events: db.events, availability: blocksFor(event.departmentId), excludeUserId: previousPersonId });
     event.assignments = event.assignments || {};
     event.assignments[role] = replacement;
     const month = eventMonth(event);
     const deptPeople = peopleOf(event.departmentId);
     const reservedEvents = db.events.filter(item => item.departmentId === event.departmentId && eventMonth(item) === month && item.date <= event.date);
     const futureEvents = db.events.filter(item => item.departmentId === event.departmentId && eventMonth(item) === month && item.date > event.date);
-    const rebalance = suggestAssignments({ events: futureEvents, people: deptPeople, roles: rolesOf(event.departmentId), availability: db.availability, reservedEvents });
+    const rebalance = suggestAssignments({ events: futureEvents, people: deptPeople, roles: rolesOf(event.departmentId), availability: blocksFor(event.departmentId), reservedEvents });
     for (const suggested of rebalance) db.events.find(item => item.id === suggested.id).assignments = suggested.assignments;
     markDraft(event.departmentId, eventMonth(event));
     await persist();
@@ -697,7 +851,7 @@ async function handleApi(req, res, url) {
     const people = peopleOf(departmentId);
     const roles = rolesOf(departmentId);
     const reservedEvents = db.events.filter(event => event.departmentId === departmentId && eventMonth(event) !== month);
-    const suggestions = suggestAssignments({ events, people, roles, availability: db.availability, reservedEvents });
+    const suggestions = suggestAssignments({ events, people, roles, availability: blocksFor(departmentId), reservedEvents });
     let assigned = 0;
     for (const suggested of suggestions) {
       db.events.find(event => event.id === suggested.id).assignments = suggested.assignments;
@@ -750,10 +904,10 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/availability' && method === 'POST') {
     const body = await readBody(req);
-    const targetUserId = manager && body.userId ? String(body.userId) : user.id;
+    const targetUserId = body.userId ? String(body.userId) : user.id;
     const target = db.users.find(person => person.id === targetUserId);
     const date = String(body.date || '');
-    if (!target || !isActive(target) || (target.id !== user.id && !canManageDepartment(user, target.departmentId))) return fail(res, 403, 'Você não pode registrar aviso para essa pessoa.');
+    if (!target || !isActive(target) || (target.id !== user.id && !canManagePerson(user, target))) return fail(res, 403, 'Você não pode registrar aviso para essa pessoa.');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < saoPauloDate()) return fail(res, 400, 'Informe uma data de hoje em diante.');
     if (db.availability.some(item => item.userId === target.id && item.date === date)) return fail(res, 409, 'Já existe um aviso para essa pessoa nessa data.');
     const item = { id: randomId('a'), userId: target.id, date, note: String(body.note || '').trim().slice(0, 180), status: 'pending', createdAt: new Date().toISOString() };
@@ -767,7 +921,7 @@ async function handleApi(req, res, url) {
     if (!manager) return fail(res, 403, 'Só líder, administrador ou TI pode resolver avisos.');
     const item = db.availability.find(entry => entry.id === availabilityRoute[1]);
     const owner = db.users.find(person => person.id === item?.userId);
-    if (!owner || !canManageDepartment(user, owner.departmentId)) return fail(res, 404, 'Aviso não encontrado.');
+    if (!owner || !canManagePerson(user, owner)) return fail(res, 404, 'Aviso não encontrado.');
     item.status = 'resolved';
     item.resolvedById = user.id;
     item.resolvedAt = new Date().toISOString();
@@ -778,7 +932,7 @@ async function handleApi(req, res, url) {
   if (availabilityRoute && method === 'DELETE') {
     const item = db.availability.find(entry => entry.id === availabilityRoute[1]);
     const owner = db.users.find(person => person.id === item?.userId);
-    if (!owner || (owner.id !== user.id && !canManageDepartment(user, owner.departmentId))) return fail(res, 404, 'Aviso não encontrado.');
+    if (!owner || (owner.id !== user.id && !canManagePerson(user, owner))) return fail(res, 404, 'Aviso não encontrado.');
     db.availability = db.availability.filter(entry => entry !== item);
     await persist();
     return sendJson(res, 200, { ok: true });

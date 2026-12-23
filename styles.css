@@ -52,3 +52,15 @@ button.toggle{border:0;background:#53637f;flex:none;width:36px;height:22px;paddi
 .account-link{display:block;width:100%;min-height:40px;margin-bottom:10px;border:1px solid #405374;border-radius:8px;background:transparent;color:#dce6f6;font-size:14px;font-weight:600}.account-link:hover{background:#203253}
 @media(max-height:760px) and (min-width:691px){.sidebar{overflow-y:auto}.sidebar-bottom{padding-top:16px}}
 .modal .form-pair>div{align-content:start}.new-organization{justify-self:start;text-align:left}
+
+/* Fotos, fichas e várias organizações */
+.person-avatar,.mini-avatar,.avatar,.mobile-account{overflow:hidden}.person-avatar img,.mini-avatar img,.avatar img,.mobile-account img,.photo-3x4 img{width:100%;height:100%;object-fit:cover;display:block}.mobile-account{padding:0}
+.photo-3x4{display:grid;place-items:center;width:120px;height:160px;flex:none;overflow:hidden;border:1px solid #dbe2ed;border-radius:8px;background:#edf2ff;color:#5475ca;font-size:34px;font-weight:700}
+.photo-field{display:flex;gap:18px;align-items:center;margin-bottom:18px}.photo-field .group-label{margin-top:0}
+.person-card{display:flex;gap:20px;align-items:flex-start}.person-card>div{min-width:0;flex:1}.person-card h3{margin:0 0 12px;font:700 20px var(--display);overflow-wrap:anywhere}.person-card dl{margin:0;display:grid;gap:10px}.person-card dt{font-size:13px;color:#5c6980}.person-card dd{margin:2px 0 0;font-size:16px;overflow-wrap:anywhere}
+.name-link{border:0;background:none;padding:0;color:inherit;font-weight:600;text-align:left}.name-link:hover{text-decoration:underline}
+.request-group{border-color:#e9c587}.small-action.approve{background:#198b70;border-color:#198b70;color:#fff;font-weight:600}
+.membership-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid #eef1f5}.membership-row>span:first-child{flex:1;font-weight:600}
+#join-form{margin:14px 0 20px}.join-hint{margin-top:10px!important}
+.my-schedule{margin-bottom:24px}.my-schedule h2{margin:0 0 10px;font:700 17px var(--display)}#my-schedule-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}.my-schedule .rail-description{margin:0}.my-event{display:grid;gap:3px;padding:11px 13px;border-left:3px solid var(--mint);border-radius:6px;background:#f4faf8}.my-event strong{font-size:15px}.my-event small{color:#5c6980;font-size:14px}
+@media(max-width:690px){.person-card{flex-direction:column;align-items:center}.person-card>div{width:100%}.photo-field{align-items:flex-start;gap:14px}.photo-3x4{width:96px;height:128px}}

@@ -29,7 +29,11 @@ function rolesOf(departmentId) { return functionsOf(departmentId).map(item => it
 function fullRoleName(role, departmentId) { return functionsOf(departmentId).find(item => item.id === role)?.name || 'Função removida'; }
 function roleDot(role, departmentId) { return dot(functionsOf(departmentId).find(item => item.id === role)?.color); }
 function dot(color) { return `<i class="role-dot" style="background:${esc(color || '#9aa4b2')}"></i>`; }
-function isManager() { return Boolean(appState.data?.isManager); }
+function isManager(departmentId = appState.departmentId) { return ['leader', 'admin', 'ti'].includes(appState.data?.access[departmentId]); }
+function isAdmin(departmentId = appState.departmentId) { return ['admin', 'ti'].includes(appState.data?.access[departmentId]); }
+function avatar(person, className = 'person-avatar') {
+  return `<span class="${className}">${person.photo ? `<img src="/api/users/${esc(person.id)}/photo?v=${esc(person.photo)}" alt="" loading="lazy" />` : esc(initials(person.name))}</span>`;
+}
 function currentUser() { return appState.data?.user; }
 function departmentName(id) { return appState.data?.departments.find(department => department.id === id)?.name || 'Organização'; }
 function monthLabel(value) { const [year, month] = value.split('-').map(Number); return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date(year, month - 1, 1)); }
@@ -119,7 +123,7 @@ function clearConflict(showMessage = false) {
 
 function findPersistedConflict() {
   const seen = new Map();
-  for (const event of appState.data.events) for (const role of rolesOf(event.departmentId)) {
+  for (const event of appState.data.events.filter(item => isManager(item.departmentId))) for (const role of rolesOf(event.departmentId)) {
     const personId = event.assignments?.[role];
     if (!personId) continue;
     const key = `${event.departmentId}|${event.date}|${personId}`;
@@ -180,7 +184,7 @@ function restoreConflict() {
 
 function syncConflictState() {
   restoreConflict();
-  const actual = isManager() ? findPersistedConflict() : null;
+  const actual = appState.data.isManager ? findPersistedConflict() : null;
   let pending = appState.pendingConflict;
   if (actual && !pending) {
     beginConflict(actual);
@@ -296,13 +300,17 @@ function render() {
   const user = currentUser();
   const manager = isManager();
   const dept = departmentName(appState.departmentId);
-  document.getElementById('workspace-name').textContent = manager ? dept : departmentName(user.departmentId);
-  document.getElementById('breadcrumb-department').textContent = manager ? dept : departmentName(user.departmentId);
+  document.getElementById('workspace-name').textContent = dept;
+  document.getElementById('breadcrumb-department').textContent = dept;
   document.getElementById('profile-name').textContent = user.name;
-  document.getElementById('profile-role').textContent = roleTitle(user.role);
-  document.querySelectorAll('.user-initials').forEach(element => { element.textContent = initials(user.name); });
+  document.getElementById('profile-role').textContent = roleTitle(appState.data.access[appState.departmentId]);
+  document.querySelectorAll('.user-initials').forEach(element => { element.innerHTML = user.photo ? `<img src="/api/users/${esc(user.id)}/photo?v=${esc(user.photo)}" alt="" />` : esc(initials(user.name)); });
+  document.getElementById('request-count').textContent = appState.data.requests.length;
+  document.getElementById('request-count').hidden = !appState.data.requests.length;
   document.getElementById('open-count').textContent = appState.data.availability.filter(item => item.status === 'pending').length;
-  document.querySelectorAll('.manager-only,.manager-controls').forEach(element => { element.style.display = manager ? '' : 'none'; });
+  document.querySelectorAll('.manager-controls').forEach(element => { element.style.display = manager ? '' : 'none'; });
+  document.querySelectorAll('.manager-only').forEach(element => { element.style.display = appState.data.isManager ? '' : 'none'; });
+  document.querySelector('.department-picker').hidden = appState.data.departments.length < 2;
   document.querySelectorAll('.inviter-only').forEach(element => { element.hidden = !appState.data.canInvite; });
   document.querySelectorAll('.ti-only').forEach(element => { element.hidden = !appState.data.canManageOrganizations; });
   document.getElementById('leader-note').hidden = appState.data.canInvite;
@@ -310,7 +318,7 @@ function render() {
   document.querySelectorAll('.view-panel').forEach(panel => panel.classList.toggle('active', panel.id === `view-${appState.view}`));
   const titles = { schedule: 'Escala', team: 'Equipe', events: 'Eventos', availability: 'Indisponibilidades', organizations: 'Organizações' };
   document.getElementById('breadcrumb-current').textContent = titles[appState.view];
-  document.getElementById('schedule-title').textContent = manager ? `Escala de ${dept}` : 'Minha equipe';
+  document.getElementById('schedule-title').textContent = `Escala de ${dept}`;
   document.getElementById('schedule-subtitle').textContent = manager ? 'Revise as sugestões e confirme a escala do mês.' : 'Veja a escala publicada da sua organização.';
   document.getElementById('schedule-eyebrow').textContent = manager ? 'GESTÃO DA EQUIPE' : dept.toLocaleUpperCase('pt-BR');
   renderDepartmentPicker();
@@ -319,6 +327,8 @@ function render() {
   renderEvents();
   renderAvailability();
   renderReminders();
+  renderMySchedule();
+  renderRequests();
   renderInvites();
   renderOrganizations();
 }
@@ -377,7 +387,7 @@ function renderSchedule() {
 
 function renderAssignment(event, role) {
   const selectedId = event.assignments?.[role] || '';
-  if (!isManager()) return `<span class="assignment-person ${selectedId ? '' : 'unassigned'}">${esc(lookupPerson(selectedId)?.name || (selectedId ? 'Conta removida' : 'A definir'))}</span>`;
+  if (!isManager(event.departmentId)) return `<span class="assignment-person ${selectedId ? '' : 'unassigned'}">${esc(lookupPerson(selectedId)?.name || (selectedId ? 'Conta removida' : 'A definir'))}</span>`;
   const candidates = usersForDepartment().filter(person => person.skills.includes(role));
   const emptyLabel = selectedId ? 'Remover e sugerir próxima pessoa' : candidates.length ? 'Sugerir próxima pessoa' : 'Sem inscrito';
   const options = [`<option value="">${candidates.length ? emptyLabel : 'Sem inscrito'}</option>`, ...candidates.map(person => {
@@ -472,7 +482,7 @@ async function saveAssignment(select) {
 function renderResponsible() {
   const select = document.getElementById('responsible-select');
   const scale = currentScale();
-  const managers = appState.data.users.filter(person => person.active && ['ti', 'admin', 'leader'].includes(person.role) && (person.role === 'ti' || person.departmentId === appState.departmentId));
+  const managers = appState.data.users.filter((person, index, all) => all.findIndex(item => item.id === person.id && (item.departmentId === person.departmentId || item.role === 'ti')) === index && person.active && ['ti', 'admin', 'leader'].includes(person.role) && (person.role === 'ti' || person.departmentId === appState.departmentId));
   select.innerHTML = managers.map(person => `<option value="${esc(person.id)}">${esc(person.name)} · ${roleTitle(person.role)}</option>`).join('') || '<option value="">Sem responsável cadastrado</option>';
   select.value = managers.some(person => person.id === scale.responsibleUserId) ? scale.responsibleUserId : (managers[0]?.id || '');
   select.disabled = !managers.length;
@@ -480,43 +490,91 @@ function renderResponsible() {
 
 function renderTeam() {
   const groups = document.getElementById('team-groups');
-  if (!isManager()) return;
+  if (!appState.data.isManager) return;
   const personRow = person => {
     const skills = person.skills.map(skill => `<i class="mini-role">${roleDot(skill, person.departmentId)}${esc(fullRoleName(skill, person.departmentId))}</i>`).join('') || '<i class="mini-role empty">Sem função definida</i>';
     const details = [person.phone, person.hasLogin ? `login ${person.username}` : 'sem acesso ao app'].filter(Boolean).join(' · ');
     const actions = person.active
-      ? (person.editLevel ? `<button class="small-action" data-edit-person="${esc(person.id)}">${person.editLevel === 'full' ? 'Editar' : 'Funções'}</button>` : '')
+      ? (person.editLevel ? `<button class="small-action" data-edit-person="${esc(person.id)}|${esc(person.departmentId)}">${person.editLevel !== 'skills' ? 'Editar' : 'Funções'}</button>` : '')
       : (person.editLevel === 'full' ? `<button class="small-action" data-restore-person="${esc(person.id)}">Reativar</button>` : '');
-    return `<div class="person-row ${person.active ? '' : 'inactive'}"><span class="person-avatar">${esc(initials(person.name))}</span><div class="person-name">${esc(person.name)} <span class="role-readonly">${person.active ? roleTitle(person.role) : 'Removido'}</span><small class="person-subline">${esc(details)}</small><span class="team-skills">${skills}</span></div>${actions}</div>`;
+    return `<div class="person-row ${person.active ? '' : 'inactive'}">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-person-card="${esc(person.id)}|${esc(person.departmentId)}" title="Ver ficha">${esc(person.name)}</button> <span class="role-readonly">${person.active ? roleTitle(person.role) : 'Removido'}</span><small class="person-subline">${esc(details)}</small><span class="team-skills">${skills}</span></div>${actions}</div>`;
   };
   const byName = (a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'pt-BR');
-  groups.innerHTML = appState.data.departments.map(department => {
+  groups.innerHTML = appState.data.departments.filter(department => isManager(department.id)).map(department => {
     const people = appState.data.users.filter(person => person.departmentId === department.id).sort(byName);
     return `<section class="team-group"><div class="team-group-head"><div><h2>${esc(department.name)}</h2><p>${department.functions.map(item => esc(item.name)).join(' · ')}</p></div><span class="team-count">${people.filter(person => person.active).length}</span></div><div class="person-list">${people.map(personRow).join('') || '<div class="team-placeholder">Ninguém nesta organização ainda.</div>'}</div></section>`;
   }).join('');
-  groups.querySelectorAll('[data-edit-person]').forEach(button => button.addEventListener('click', () => openPersonDialog(lookupPerson(button.dataset.editPerson))));
+  groups.querySelectorAll('[data-edit-person]').forEach(button => button.addEventListener('click', () => openPersonDialog(lookupRow(button.dataset.editPerson))));
   groups.querySelectorAll('[data-restore-person]').forEach(button => button.addEventListener('click', () => setPersonActive(button.dataset.restorePerson, true)));
 }
 
+function lookupRow(key) { const [id, departmentId] = key.split('|'); return appState.data.users.find(person => person.id === id && person.departmentId === departmentId); }
+
+function openPersonCard(person) {
+  const functions = appState.data.organizations.find(item => item.id === person.departmentId)?.functions || [];
+  const facts = [
+    ['Organização', person.organizations.join(', ')],
+    ['O que faz', functions.filter(item => person.skills.includes(item.id)).map(item => item.name).join(', ') || 'Sem função definida'],
+    ['Nível de acesso', roleTitle(person.role)],
+    ['Telefone', person.phone || 'Não informado'],
+    ['Login', person.username || 'Sem acesso ao app'],
+    ['Cadastro', person.createdAt ? new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(person.createdAt)) : ''],
+  ].filter(([, value]) => value);
+  document.getElementById('person-card').innerHTML = `${avatar(person, 'photo-3x4')}<div><h3>${esc(person.name)}</h3><dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></div>`;
+  document.getElementById('card-dialog').showModal();
+}
+
+function renderRequests() {
+  const section = document.getElementById('request-section');
+  const requests = appState.data.requests;
+  section.hidden = !requests.length;
+  document.getElementById('request-list').innerHTML = requests.map((person, index) => `<div class="person-row">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-request-card="${index}" title="Ver ficha">${esc(person.name)}</button><small class="person-subline">Quer entrar em <b>${esc(departmentName(person.departmentId))}</b> · já está em ${esc(person.organizations.join(', '))}</small><span class="team-skills">${person.skills.map(skill => `<i class="mini-role">${roleDot(skill, person.departmentId)}${esc(fullRoleName(skill, person.departmentId))}</i>`).join('')}</span></div><div class="event-row-actions"><button class="small-action approve" data-answer-request="${index}" data-approve="1">Confirmar</button><button class="small-action danger" data-answer-request="${index}">Recusar</button></div></div>`).join('');
+  section.querySelectorAll('[data-request-card]').forEach(button => button.addEventListener('click', () => openPersonCard(requests[button.dataset.requestCard])));
+  section.querySelectorAll('[data-answer-request]').forEach(button => button.addEventListener('click', async () => {
+    const person = requests[button.dataset.answerRequest];
+    const approve = Boolean(button.dataset.approve);
+    if (!approve && !confirm(`Recusar o pedido de ${person.name}?`)) return;
+    try {
+      await api(`/api/memberships/${person.departmentId}/${person.id}`, { method: 'PUT', body: { approve } });
+      await loadApp();
+      toast(approve ? `${person.name} agora faz parte de ${departmentName(person.departmentId)}.` : 'Pedido recusado.');
+    } catch (error) { toast(error.message); await loadApp().catch(() => {}); }
+  }));
+}
+
+function renderMySchedule() {
+  const user = currentUser();
+  const mine = appState.data.events.filter(event => event.date >= localDate() && appState.data.scales.some(scale => scale.status === 'published' && scale.departmentId === event.departmentId && scale.month === event.date.slice(0, 7)))
+    .flatMap(event => rolesOf(event.departmentId).filter(role => event.assignments?.[role] === user.id).map(role => ({ event, role })))
+    .sort((a, b) => a.event.date.localeCompare(b.event.date) || a.event.time.localeCompare(b.event.time));
+  document.getElementById('my-schedule').hidden = appState.data.isManager && !mine.length;
+  document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small></div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
+}
+
 function fillDepartmentSelect(select, value) {
-  select.innerHTML = appState.data.departments.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
+  const departments = appState.data.departments.filter(item => isAdmin(item.id));
+  if (!departments.some(item => item.id === value)) value = departments[0]?.id;
+  select.innerHTML = departments.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
   select.value = value;
-  select.disabled = appState.data.departments.length < 2;
+  select.disabled = departments.length < 2;
 }
 function renderPersonSkills(selected) {
-  const departmentId = document.getElementById('person-department').value;
+  const departmentId = appState.editingLevel === 'full' ? document.getElementById('person-department').value : appState.editingDepartmentId;
   document.getElementById('person-skills').innerHTML = skillPicker(departmentId, functionsOf(departmentId), selected);
   document.getElementById('person-skill-help').textContent = skillHelp(functionsOf(departmentId));
 }
 
 function openPersonDialog(person = null) {
   appState.editingPersonId = person?.id || null;
-  const full = !person || person.editLevel === 'full';
+  const level = person?.editLevel || 'full';
+  const full = level === 'full';
+  appState.editingLevel = level;
+  appState.editingDepartmentId = person?.departmentId || '';
   const self = person?.id === currentUser().id;
   document.getElementById('person-form').reset();
   document.getElementById('person-dialog-title').textContent = person ? person.name : 'Adicionar pessoa';
-  document.getElementById('person-full-fields').hidden = !full;
-  document.getElementById('person-name-field').hidden = !full;
+  document.querySelectorAll('.person-identity').forEach(element => { element.hidden = !full; });
+  document.getElementById('person-role-field').hidden = level === 'skills';
   document.getElementById('person-name').required = full;
   document.getElementById('person-name').value = person?.name || '';
   document.getElementById('person-phone').value = person?.phone || '';
@@ -524,12 +582,13 @@ function openPersonDialog(person = null) {
   document.getElementById('person-password-label').textContent = person?.hasLogin ? 'Nova senha (deixe vazio para manter)' : 'Senha inicial';
   document.getElementById('person-password-field').hidden = self;
   fillDepartmentSelect(document.getElementById('person-department'), person?.departmentId || appState.departmentId);
+  if (person && !person.primary) document.getElementById('person-department').disabled = true;
   const role = document.getElementById('person-role');
   role.innerHTML = appState.data.assignableRoles.map(item => `<option value="${item}">${roleTitle(item)}</option>`).join('');
   role.value = person?.role || 'member';
   role.disabled = self;
   renderPersonSkills(person?.skills || []);
-  document.getElementById('person-remove').hidden = !person || !full || self;
+  document.getElementById('person-remove').hidden = !person || level === 'skills' || self;
   document.getElementById('person-save').textContent = person ? 'Salvar alterações' : 'Adicionar pessoa';
   document.getElementById('person-dialog').showModal();
 }
@@ -542,7 +601,9 @@ async function savePerson(event) {
   const button = document.getElementById('person-save');
   const field = name => document.getElementById(`person-${name}`).value.trim();
   const body = { skills: pickedSkills(document.getElementById('person-skills')) };
-  if (!document.getElementById('person-full-fields').hidden) Object.assign(body, { name: field('name'), phone: field('phone'), departmentId: field('department'), role: field('role'), username: field('username'), password: document.getElementById('person-password').value });
+  if (id) body.membershipId = appState.editingDepartmentId;
+  if (appState.editingLevel !== 'skills') body.role = field('role');
+  if (appState.editingLevel === 'full') Object.assign(body, { name: field('name'), phone: field('phone'), departmentId: field('department'), username: field('username'), password: document.getElementById('person-password').value });
   button.disabled = true;
   try {
     const result = await api(id ? `/api/users/${id}` : '/api/users', { method: id ? 'PUT' : 'POST', body });
@@ -555,9 +616,10 @@ async function savePerson(event) {
 
 async function setPersonActive(id, active) {
   const person = lookupPerson(id);
-  if (!active && !confirm(`Remover ${person.name} da equipe? A pessoa perde o acesso e sai das próximas escalas. Você pode reativar depois.`)) return;
+  const membershipId = active ? person.departmentId : appState.editingDepartmentId;
+  if (!active && !confirm(`Remover ${person.name} da equipe? A pessoa sai das próximas escalas de ${departmentName(membershipId)} e deixa de ver essa organização.`)) return;
   try {
-    const result = await api(`/api/users/${id}/active`, { method: 'PUT', body: { active } });
+    const result = await api(`/api/users/${id}/active`, { method: 'PUT', body: { active, membershipId } });
     document.getElementById('person-dialog').close();
     await loadApp();
     toast(active ? 'Pessoa reativada.' : `Pessoa removida da equipe.${releasedNotice(result.released)}`);
@@ -614,7 +676,7 @@ function renderInvites() {
 function renderOrganizations() {
   const list = document.getElementById('organization-list');
   if (!appState.data.canInvite) { list.innerHTML = ''; return; }
-  list.innerHTML = appState.data.departments.map(department => {
+  list.innerHTML = appState.data.departments.filter(department => isAdmin(department.id)).map(department => {
     const people = appState.data.users.filter(person => person.departmentId === department.id && person.active).length;
     return `<article class="event-row"><div class="event-row-copy"><strong>${esc(department.name)}</strong><small>${people} pessoa${people === 1 ? '' : 's'}</small><span class="team-skills">${department.functions.map(item => `<i class="mini-role">${dot(item.color)}${esc(item.name)}</i>`).join('')}</span></div><div class="event-row-actions"><button class="small-action" data-edit-organization="${esc(department.id)}">Editar funções</button>${appState.data.canManageOrganizations ? `<button class="small-action danger" data-delete-organization="${esc(department.id)}">Excluir</button>` : ''}</div></article>`;
   }).join('');
@@ -671,7 +733,75 @@ function openAccountDialog() {
   document.getElementById('account-name').value = currentUser().name;
   document.getElementById('account-phone').value = currentUser().phone || '';
   document.getElementById('account-username').value = currentUser().username;
+  renderAccountPhoto();
+  renderMemberships();
   document.getElementById('account-dialog').showModal();
+}
+
+function renderAccountPhoto() {
+  document.getElementById('account-photo').innerHTML = avatar(currentUser(), 'photo-3x4');
+  document.getElementById('photo-remove').hidden = !currentUser().photo;
+}
+
+// Recorta em 3x4 e reduz no próprio aparelho, para a foto subir rápido e ocupar pouco espaço.
+async function photoFromFile(file) {
+  const image = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 360; canvas.height = 480;
+  const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
+  const width = image.width * scale, height = image.height * scale;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+  return canvas.toDataURL('image/jpeg', 0.82);
+}
+async function savePhoto(image) {
+  await api('/api/account/photo', { method: 'PUT', body: { image } });
+  await loadApp();
+  renderAccountPhoto();
+  toast(image ? 'Foto atualizada.' : 'Foto removida.');
+}
+
+function renderMemberships() {
+  const memberships = currentUser().memberships;
+  document.getElementById('membership-list').innerHTML = memberships.map(item => `<div class="membership-row"><span>${esc(item.name)}</span><span class="status-pill ${item.status === 'active' ? 'done' : ''}">${item.status === 'pending' ? 'Aguardando confirmação' : item.primary ? 'Principal' : 'Confirmada'}</span>${item.primary ? '' : `<button type="button" class="small-action danger" data-leave="${esc(item.departmentId)}">${item.status === 'pending' ? 'Cancelar' : 'Sair'}</button>`}</div>`).join('');
+  document.querySelectorAll('[data-leave]').forEach(button => button.addEventListener('click', async () => {
+    const membership = memberships.find(item => item.departmentId === button.dataset.leave);
+    if (membership.status === 'active' && !confirm(`Sair de ${membership.name}? Você sai das próximas escalas dessa organização.`)) return;
+    try { await api(`/api/memberships/${membership.departmentId}`, { method: 'DELETE' }); await loadApp(); renderMemberships(); toast('Pronto.'); }
+    catch (error) { toast(error.message); }
+  }));
+  const available = appState.data.organizations.filter(item => !memberships.some(entry => entry.departmentId === item.id));
+  const select = document.getElementById('join-department');
+  document.getElementById('join-form').hidden = !available.length;
+  select.innerHTML = `<option value="">Escolha a organização</option>${available.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}`;
+  if (available.some(item => item.id === appState.joinTarget)) select.value = appState.joinTarget;
+  appState.joinTarget = '';
+  renderJoinSkills();
+}
+function renderJoinSkills() {
+  const organization = appState.data.organizations.find(item => item.id === document.getElementById('join-department').value);
+  document.getElementById('join-details').hidden = !organization;
+  if (organization) document.getElementById('join-skills').innerHTML = skillPicker(organization.id, organization.functions);
+}
+async function requestMembership(event) {
+  event.preventDefault();
+  try {
+    const { status } = await api('/api/memberships', { method: 'POST', body: { departmentId: document.getElementById('join-department').value, skills: pickedSkills(event.target) } });
+    await loadApp();
+    renderMemberships();
+    toast(status === 'active' ? 'Organização adicionada.' : 'Pedido enviado. Você verá a escala quando a liderança confirmar.');
+  } catch (error) { toast(error.message); }
+}
+
+function promptMissingData(weakPassword = false) {
+  const missingName = currentUser().name.trim().split(/\s+/).length < 2;
+  if (!weakPassword && !missingName && !appState.joinTarget) return;
+  openAccountDialog();
+  if (weakPassword) toast('Sua senha é fácil de adivinhar. Escolha uma nova agora.');
+  else if (missingName) toast('Complete seu cadastro com nome e sobrenome.');
+  else document.getElementById('join-form').scrollIntoView({ block: 'center' });
 }
 
 async function saveAccount(event) {
@@ -695,7 +825,7 @@ function renderEvents() {
   if (!list) return;
   const today = localDate();
   const events = [...appState.data.events].sort((a, b) => Number(a.date < today) - Number(b.date < today) || a.date.localeCompare(b.date));
-  list.innerHTML = events.map(event => `<article class="event-row"><div class="event-date-badge"><strong>${String(parseDate(event.date).getDate()).padStart(2, '0')}</strong><small>${formatDate(event.date, { month: 'short' }).replace('.', '')}</small></div><div class="event-row-copy"><strong>${esc(event.name)}</strong><small>${formatDate(event.date, { weekday: 'long', day: 'numeric', month: 'long' })} · ${esc(event.time)} · ${esc(departmentName(event.departmentId))}</small></div><div class="event-row-actions">${isManager() ? `<button class="small-action" data-edit-event="${esc(event.id)}">Editar</button><button class="small-action danger" data-delete-event="${esc(event.id)}">Excluir</button>` : ''}</div></article>`).join('');
+  list.innerHTML = events.map(event => `<article class="event-row"><div class="event-date-badge"><strong>${String(parseDate(event.date).getDate()).padStart(2, '0')}</strong><small>${formatDate(event.date, { month: 'short' }).replace('.', '')}</small></div><div class="event-row-copy"><strong>${esc(event.name)}</strong><small>${formatDate(event.date, { weekday: 'long', day: 'numeric', month: 'long' })} · ${esc(event.time)} · ${esc(departmentName(event.departmentId))}</small></div><div class="event-row-actions">${isManager(event.departmentId) ? `<button class="small-action" data-edit-event="${esc(event.id)}">Editar</button><button class="small-action danger" data-delete-event="${esc(event.id)}">Excluir</button>` : ''}</div></article>`).join('');
   document.getElementById('event-empty').classList.toggle('visible', !events.length);
   list.querySelectorAll('[data-edit-event]').forEach(button => button.addEventListener('click', () => openEventDialog(appState.data.events.find(event => event.id === button.dataset.editEvent))));
   list.querySelectorAll('[data-delete-event]').forEach(button => button.addEventListener('click', () => deleteEvent(button.dataset.deleteEvent)));
@@ -704,7 +834,7 @@ function renderEvents() {
 function renderAvailability() {
   const board = document.getElementById('availability-board');
   const requests = [...appState.data.availability].sort((a, b) => a.date.localeCompare(b.date));
-  board.innerHTML = requests.map(item => `<article class="availability-row"><span class="person-avatar">${esc(initials(item.user.name))}</span><div class="availability-info"><strong>${esc(item.user.name)} · ${esc(departmentName(item.user.departmentId))}</strong><small>${formatDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</small>${item.note ? `<div class="availability-note">${esc(item.note)}</div>` : ''}</div><span class="status-pill ${item.status === 'resolved' ? 'done' : ''}">${item.status === 'resolved' ? 'Ciente' : 'Pendente'}</span>${isManager() && item.status === 'pending' ? `<button class="small-action" data-resolve="${esc(item.id)}">Marcar como visto</button>` : ''}<button class="small-action danger" data-cancel-availability="${esc(item.id)}">Cancelar aviso</button></article>`).join('');
+  board.innerHTML = requests.map(item => `<article class="availability-row">${avatar(item.user)}<div class="availability-info"><strong>${esc(item.user.name)} · ${esc(item.user.organizations.join(', '))}</strong><small>${formatDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</small>${item.note ? `<div class="availability-note">${esc(item.note)}</div>` : ''}</div><span class="status-pill ${item.status === 'resolved' ? 'done' : ''}">${item.status === 'resolved' ? 'Ciente' : 'Pendente'}</span>${item.canResolve && item.status === 'pending' ? `<button class="small-action" data-resolve="${esc(item.id)}">Marcar como visto</button>` : ''}<button class="small-action danger" data-cancel-availability="${esc(item.id)}">Cancelar aviso</button></article>`).join('');
   document.getElementById('availability-empty').classList.toggle('visible', !requests.length);
   document.getElementById('availability-board').querySelectorAll('[data-resolve]').forEach(button => button.addEventListener('click', async () => {
     try { await api(`/api/availability/${button.dataset.resolve}`, { method: 'PATCH' }); await loadApp(); toast('Aviso marcado como visto. A pessoa continua fora das sugestões nessa data.'); }
@@ -716,7 +846,7 @@ function renderAvailability() {
     catch (error) { toast(error.message); }
   }));
   const pending = requests.filter(item => item.status === 'pending').slice(0, 3);
-  document.getElementById('availability-preview').innerHTML = pending.length ? pending.map(item => `<div class="availability-mini"><span class="mini-avatar">${esc(initials(item.user.name))}</span><div><strong>${esc(item.user.name)}</strong><small>${formatDate(item.date, { day: 'numeric', month: 'short' })} · precisa de ajuste</small></div></div>`).join('') : '<div class="availability-none">Nenhum aviso pendente.</div>';
+  document.getElementById('availability-preview').innerHTML = pending.length ? pending.map(item => `<div class="availability-mini">${avatar(item.user, 'mini-avatar')}<div><strong>${esc(item.user.name)}</strong><small>${formatDate(item.date, { day: 'numeric', month: 'short' })} · precisa de ajuste</small></div></div>`).join('') : '<div class="availability-none">Nenhum aviso pendente.</div>';
 }
 
 function nextDay(date, wantedDay) {
@@ -738,13 +868,13 @@ function renderReminders() {
   const events = appState.data.events.filter(event => {
     if (!event.date || parseDate(event.date) < today) return false;
     const assignedToUser = rolesOf(event.departmentId).some(role => event.assignments?.[role] === user.id);
-    return isManager() ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : assignedToUser;
+    return isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : assignedToUser;
   });
   const reminders = [];
   for (const event of events) {
     const date = parseDate(event.date);
     const assignment = rolesOf(event.departmentId).find(role => event.assignments?.[role] === user.id);
-    const description = isManager() ? `${event.name} · ${departmentName(event.departmentId)}` : `Você está em ${fullRoleName(assignment, event.departmentId)} · ${event.name}`;
+    const description = assignment ? `Você está em ${fullRoleName(assignment, event.departmentId)} · ${event.name} · ${departmentName(event.departmentId)}` : `${event.name} · ${departmentName(event.departmentId)}`;
     if (date.getDay() === 0 && date >= monday && date <= sundayCutoff) reminders.push({ label: 'Aviso de segunda', event, description });
     if ((date.getDay() === 6 || date.getDay() === 0) && date >= friday && date <= weekendCutoff) reminders.push({ label: 'Aviso de sexta', event, description });
   }
@@ -758,7 +888,8 @@ function switchView(view) {
 }
 
 function openEventDialog(event = null) {
-  if (!isManager()) return;
+  const departments = appState.data.departments.filter(item => isManager(item.id));
+  if (!departments.length) return;
   appState.editingEventId = event?.id || null;
   const form = document.getElementById('event-form');
   document.getElementById('event-dialog-title').textContent = event ? 'Editar evento' : 'Novo evento';
@@ -766,8 +897,8 @@ function openEventDialog(event = null) {
   document.getElementById('event-date').value = event?.date || `${appState.month}-01`;
   document.getElementById('event-time').value = event?.time || '18:30';
   const department = document.getElementById('event-department');
-  department.innerHTML = appState.data.departments.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
-  department.value = event?.departmentId || appState.departmentId;
+  department.innerHTML = departments.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
+  department.value = event?.departmentId || (isManager() ? appState.departmentId : departments[0].id);
   document.getElementById('save-event').textContent = event ? 'Salvar alterações' : 'Cadastrar evento';
   document.getElementById('event-dialog').showModal();
 }
@@ -794,6 +925,7 @@ async function deleteEvent(id) {
 }
 
 function openSundays() {
+  if (!isManager()) { toast(`Você não administra ${departmentName(appState.departmentId)}. Troque a organização na tela Escala.`); return; }
   const [year, month] = appState.month.split('-').map(Number);
   const events = [];
   for (let day = 1; day <= new Date(year, month, 0).getDate(); day++) {
@@ -846,7 +978,7 @@ function checkBrowserReminders() {
     const date = parseDate(event.date);
     if (date < today || date > end) return false;
     const scheduled = rolesOf(event.departmentId).some(role => event.assignments?.[role] === user.id);
-    return day === 1 ? date.getDay() === 0 && (isManager() ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled) : (date.getDay() === 6 || date.getDay() === 0) && (isManager() ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled);
+    return day === 1 ? date.getDay() === 0 && (isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled) : (date.getDay() === 6 || date.getDay() === 0) && (isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled);
   });
   if (!events.length) return;
   const body = events.slice(0, 3).map(event => `${formatDate(event.date, { day: 'numeric', month: 'short' })} · ${event.name}`).join('\n');
@@ -862,7 +994,7 @@ document.getElementById('login-form').addEventListener('submit', async event => 
     await api('/api/login', { method: 'POST', body: { username: document.getElementById('login-username').value, password: document.getElementById('login-password').value } });
     const weakPassword = document.getElementById('login-password').value.length < 6;
     await loadApp();
-    if (weakPassword) { openAccountDialog(); toast('Sua senha é fácil de adivinhar. Escolha uma nova agora.'); }
+    promptMissingData(weakPassword);
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
 });
@@ -882,7 +1014,7 @@ document.getElementById('signup-form').addEventListener('submit', async event =>
   finally { button.disabled = false; }
 });
 
-document.getElementById('open-login').addEventListener('click', () => { clearInviteFromUrl(); startSession(); });
+document.getElementById('open-login').addEventListener('click', () => { appState.joinTarget = appState.invite?.department.id || ''; clearInviteFromUrl(); startSession(); });
 document.getElementById('person-form').addEventListener('submit', savePerson);
 document.getElementById('person-department').addEventListener('change', () => renderPersonSkills([]));
 document.getElementById('person-remove').addEventListener('click', () => setPersonActive(appState.editingPersonId, false));
@@ -899,6 +1031,22 @@ document.querySelectorAll('[data-new-organization]').forEach(button => button.ad
 document.getElementById('organization-form').addEventListener('submit', saveOrganization);
 document.getElementById('add-function-button').addEventListener('click', () => addFunctionRow().querySelector('input').focus());
 document.getElementById('account-form').addEventListener('submit', saveAccount);
+document.getElementById('join-form').addEventListener('submit', requestMembership);
+document.getElementById('join-department').addEventListener('change', renderJoinSkills);
+document.getElementById('photo-remove').addEventListener('click', () => savePhoto('').catch(error => toast(error.message)));
+document.getElementById('photo-choose').addEventListener('click', () => document.getElementById('photo-file').click());
+document.getElementById('photo-file').addEventListener('change', async event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (!file) return;
+  let image;
+  try { image = await photoFromFile(file); } catch { toast('Não foi possível abrir essa imagem. Escolha uma foto JPG ou PNG.'); return; }
+  savePhoto(image).catch(error => toast(error.message));
+});
+document.getElementById('team-groups').addEventListener('click', event => {
+  const button = event.target.closest('[data-person-card]');
+  if (button) openPersonCard(lookupRow(button.dataset.personCard));
+});
 document.querySelectorAll('[data-open-account]').forEach(button => button.addEventListener('click', openAccountDialog));
 document.getElementById('copy-scale-button').addEventListener('click', copyScale);
 document.querySelectorAll('.nav-item[data-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.view)));
@@ -981,7 +1129,7 @@ updateServiceVerse();
 scheduleVerseUpdate();
 
 async function startSession() {
-  try { await loadApp(); }
+  try { await loadApp(); promptMissingData(); }
   catch (error) {
     showAuth('login');
     if (error.status !== 401) toast(error.status ? error.message : 'Não foi possível conectar ao servidor. Verifique sua internet e atualize a página.');

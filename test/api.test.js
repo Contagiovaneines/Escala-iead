@@ -84,12 +84,12 @@ test('administrador não alcança outra organização nem se promove', async () 
   assert.ok(!me.users.some(person => person.departmentId === louvor.id));
   assert.ok(me.invites.every(invite => invite.role !== 'admin'));
   assert.equal((await admin('POST', '/api/users', { name: 'Invasor', departmentId: louvor.id })).status, 403);
-  assert.equal((await admin('POST', '/api/users', { name: 'Promovido', username: 'promo', password: 'segredo1', role: 'admin' })).status, 403);
-  assert.equal((await admin('PUT', '/api/users/u-ti', { name: 'Tomada', password: 'segredo1' })).status, 403);
+  assert.equal((await admin('POST', '/api/users', { name: 'Pessoa Promovida', username: 'promo', password: 'segredo1', role: 'admin' })).status, 403);
+  assert.equal((await admin('PUT', '/api/users/u-ti', { name: 'Conta Tomada', password: 'segredo1' })).status, 403);
   assert.equal((await admin('POST', '/api/events', { name: 'Ensaio', date: day(1), departmentId: louvor.id })).status, 403);
   assert.equal((await admin('POST', '/api/organizations', { name: 'Nova', functions: [{ name: 'Som' }] })).status, 403);
   const singer = (await ti('GET', '/api/me')).data.users.find(person => person.username === 'cantor1');
-  assert.equal((await admin('PUT', `/api/users/${singer.id}`, { name: 'Outro', skills: [] })).status, 403);
+  assert.equal((await admin('PUT', `/api/users/${singer.id}`, { name: 'Outro Nome', skills: [] })).status, 403);
   assert.equal((await member('POST', '/api/users', { name: 'Alguém' })).status, 403);
   assert.equal((await member('POST', '/api/invites', {})).status, 403);
 });
@@ -155,6 +155,67 @@ test('mudar o próprio login exige a senha atual e um login livre', async () => 
   assert.equal((await account({ username: 'novoadm', currentPassword: 'segredo1' })).status, 200);
   assert.equal((await client()('POST', '/api/login', { username: 'adm', password: 'segredo1' })).status, 401);
   assert.equal((await client()('POST', '/api/login', { username: 'novoadm', password: 'segredo1' })).status, 200);
+});
+
+test('entrar em outra organização depende de confirmação e a pessoa só vê a escala depois', async () => {
+  const guest = client();
+  await guest('POST', '/api/login', { username: 'cantor1', password: 'segredo1' });
+  assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: [] })).status, 400);
+  assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: ['photo'] })).data.status, 'pending');
+  assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: ['photo'] })).status, 409);
+  let me = (await guest('GET', '/api/me')).data;
+  assert.deepEqual(me.departments.map(item => item.id), [louvor.id]);
+  assert.ok(!me.users.some(person => person.departmentId === 'multimedia'));
+  assert.equal((await guest('PUT', `/api/memberships/multimedia/${me.user.id}`, { approve: true })).status, 403);
+
+  const [request] = (await leader('GET', '/api/me')).data.requests;
+  assert.equal(request.name, 'Cantor Teste');
+  assert.equal((await leader('PUT', `/api/memberships/multimedia/${request.id}`, { approve: true })).status, 200);
+  me = (await guest('GET', '/api/me')).data;
+  assert.equal(me.departments.length, 2);
+  assert.equal(me.isManager, false);
+
+  // Administrador da segunda organização cuida só do vínculo dela.
+  const row = (await admin('GET', '/api/me')).data.users.find(person => person.id === request.id);
+  assert.equal(row.editLevel, 'membership');
+  await admin('PUT', `/api/users/${request.id}`, { membershipId: 'multimedia', skills: ['photo'], name: 'Nome Trocado', password: 'invadida1' });
+  assert.equal((await client()('POST', '/api/login', { username: 'cantor1', password: 'invadida1' })).status, 401);
+});
+
+test('a mesma pessoa não é escalada em duas organizações na mesma data', async () => {
+  const person = (await ti('GET', '/api/me')).data.users.find(entry => entry.username === 'cantor1');
+  const [one, two] = [(await ti('POST', '/api/events', { name: 'Ensaio', date: day(20), departmentId: louvor.id })).data, (await ti('POST', '/api/events', { name: 'Culto', date: day(20), departmentId: 'multimedia' })).data];
+  assert.equal((await ti('PUT', `/api/events/${one.id}/assignment`, { role: louvor.functions[0].id, personId: person.id })).status, 200);
+  const blocked = await ti('PUT', `/api/events/${two.id}/assignment`, { role: 'photo', personId: person.id });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.error, /Louvor/);
+  await ti('POST', `/api/scales/${MONTH}/multimedia/suggest`);
+  assert.notEqual((await ti('GET', '/api/me')).data.events.find(event => event.id === two.id).assignments.photo, person.id);
+});
+
+test('foto aparece para a própria pessoa e a gestão, não para colegas nem outra organização', async () => {
+  const [owner, peer] = [client(), client()];
+  await owner('POST', '/api/login', { username: 'cantor2', password: 'segredo1' });
+  await peer('POST', '/api/login', { username: 'cantor1', password: 'segredo1' });
+  assert.equal((await owner('PUT', '/api/account/photo', { image: 'data:image/svg+xml;base64,PHN2Zz4=' })).status, 400);
+  assert.equal((await owner('PUT', '/api/account/photo', { image: `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64')}` })).status, 200);
+  const me = (await owner('GET', '/api/me')).data.user;
+  assert.ok(me.photo);
+  const login = await fetch(`${base}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'senha-ti' }) });
+  const photo = await fetch(`${base}/api/users/${me.id}/photo`, { headers: { cookie: login.headers.get('set-cookie').split(';')[0] } });
+  assert.equal(photo.headers.get('content-type'), 'image/jpeg');
+  assert.equal((await photo.arrayBuffer()).byteLength, 6);
+  assert.equal((await peer('GET', `/api/users/${me.id}/photo`)).status, 404);
+  assert.equal((await admin('GET', `/api/users/${me.id}/photo`)).status, 404);
+  assert.equal((await peer('GET', '/api/me')).data.users.find(person => person.id === me.id).photo, undefined);
+});
+
+test('nome precisa ter sobrenome; sair de uma organização mantém a outra', async () => {
+  assert.equal((await ti('POST', '/api/users', { name: 'Fulano' })).status, 400);
+  const person = (await ti('GET', '/api/me')).data.users.find(entry => entry.username === 'cantor1');
+  assert.equal((await ti('PUT', `/api/users/${person.id}/active`, { active: false, membershipId: louvor.id })).status, 200);
+  const rows = (await ti('GET', '/api/me')).data.users.filter(entry => entry.id === person.id);
+  assert.deepEqual(rows.map(row => [row.departmentId, row.active]), [['multimedia', true]]);
 });
 
 test('gravações simultâneas não se perdem', async () => {

@@ -28,12 +28,14 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - O convite vale para uma pessoa ou para várias (só membros), vence em 1, 7 ou 30 dias e pode ser cancelado. Sem convite, ninguém cria conta.
 - **Equipe → Editar** define o que cada pessoa faz, o nível de acesso e uma nova senha para quem esqueceu.
 - Cada pessoa muda o próprio login e senha em **Minha conta**, confirmando a senha atual.
+- O nome precisa ter nome e sobrenome. A foto 3x4 é opcional, enviada em **Minha conta**, e só a gestão das organizações da pessoa e o TI veem. Em **Equipe**, tocar no nome abre a ficha.
+- Quem serve em mais de uma organização pede para entrar em **Minha conta**. Um líder, administrador ou TI confirma em **Equipe → Pedidos para entrar**; antes disso a pessoa não vê a escala.
 - Mantenha pelo menos duas contas de TI. Sem e-mail, só outro TI pode redefinir a senha de um TI.
 
 ## Como funciona a escala
 
 - Cada evento tem uma vaga por função da organização. As funções são editadas em **Organizações**; uma função marcada como equipe separada não combina com outras no cadastro da pessoa.
-- Uma pessoa não pode ocupar duas funções no mesmo dia na mesma organização. A verificação acontece no servidor.
+- Uma pessoa não pode ocupar duas funções no mesmo dia, nem em organizações diferentes. A verificação acontece no servidor.
 - A sugestão distribui os serviços por igual e pula quem avisou que não pode servir. O aviso vale até ser cancelado.
 - Ao trocar ou remover alguém de uma vaga, o app redistribui as datas seguintes do mês e a escala volta para rascunho até ser publicada de novo.
 - **Copiar escala** gera o texto do mês publicado para colar no WhatsApp.
