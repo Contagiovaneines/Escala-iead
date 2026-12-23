@@ -307,7 +307,9 @@ function render() {
   document.querySelectorAll('.user-initials').forEach(element => { element.innerHTML = user.photo ? `<img src="/api/users/${esc(user.id)}/photo?v=${esc(user.photo)}" alt="" />` : esc(initials(user.name)); });
   document.getElementById('request-count').textContent = appState.data.requests.length;
   document.getElementById('request-count').hidden = !appState.data.requests.length;
-  document.getElementById('open-count').textContent = appState.data.availability.filter(item => item.status === 'pending').length;
+  const openCount = appState.data.availability.filter(item => item.status === 'pending').length;
+  document.getElementById('open-count').textContent = openCount;
+  document.getElementById('open-count').hidden = !openCount;
   document.querySelectorAll('.manager-controls').forEach(element => { element.style.display = manager ? '' : 'none'; });
   document.querySelectorAll('.manager-only').forEach(element => { element.style.display = appState.data.isManager ? '' : 'none'; });
   document.querySelector('.department-picker').hidden = appState.data.departments.length < 2;
