@@ -10,6 +10,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const SCHEMA_VERSION = 5;
+// A versão anterior do app refaz as escalas se não achar este número; mantê-lo permite voltar atrás ou usar as duas no mesmo banco.
+const LEGACY_DEMO_VERSION = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_FUNCTIONS = [
   { id: 'photo', name: 'Fotos', color: '#ba82df', exclusive: true },
@@ -43,6 +45,7 @@ function seedDatabase() {
   const secret = passwordRecord(password);
   return {
     schemaVersion: SCHEMA_VERSION,
+    demoVersion: LEGACY_DEMO_VERSION,
     departments: [{ id: 'multimedia', name: 'Multimídia', functions: structuredClone(DEFAULT_FUNCTIONS) }],
     users: [{ id: 'u-ti', username: 'admin', name: 'Administrador TI', phone: '', departmentId: 'multimedia', skills: [], role: 'ti', active: true, passwordSalt: secret.salt, passwordHash: secret.hash, createdAt: new Date().toISOString() }],
     events: [], availability: [], scales: {}, invites: [],
@@ -82,7 +85,7 @@ function migrateDatabase(database) {
   }
   for (const dept of database.departments) dept.functions ||= structuredClone(DEFAULT_FUNCTIONS);
   for (const user of database.users) { user.active ??= true; user.skills ||= []; }
-  delete database.demoVersion;
+  database.demoVersion = LEGACY_DEMO_VERSION;
   database.schemaVersion = SCHEMA_VERSION;
 }
 

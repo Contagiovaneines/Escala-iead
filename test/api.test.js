@@ -176,5 +176,6 @@ test('migração tira os dados de demonstração, preserva os reais e guarda có
   assert.equal(data.departments[0].functions.length, 3);
   assert.deepEqual(data.events.map(event => event.assignments), [{ photo: '', live: 'u-real' }]);
   assert.deepEqual(data.scales.map(scale => scale.status), ['draft']);
+  assert.equal(JSON.parse(fs.readFileSync(STORE, 'utf8')).demoVersion, 4);
   assert.ok(fs.readdirSync(DATA_DIR).some(name => name.startsWith('store.backup')));
 });
