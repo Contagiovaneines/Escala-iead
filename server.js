@@ -306,6 +306,40 @@ function busyElsewhere(departmentId) {
 }
 function blocksFor(departmentId) { return [...db.availability, ...busyElsewhere(departmentId)]; }
 function unavailable(userId, date) { return db.availability.some(item => item.userId === userId && item.date === date); }
+function isPublished(event) { return db.scales[scaleKey(event.departmentId, eventMonth(event))]?.status === 'published'; }
+// Um pedido de troca só vale enquanto a pessoa continua naquela vaga futura.
+function openSwaps() {
+  return (db.swaps || []).filter(swap => {
+    const event = db.events.find(item => item.id === swap.eventId);
+    return event && event.date >= saoPauloDate() && event.assignments?.[swap.role] === swap.userId;
+  });
+}
+function swapConflict(userId, target, role, vacated) {
+  const person = db.users.find(item => item.id === userId);
+  const membership = person && isActive(person) && membershipOf(person, target.departmentId);
+  if (!membership || !canServe(membership.skills, role)) return `${person?.name || 'A pessoa'} não faz essa função.`;
+  const day = shortDate(target.date);
+  if (unavailable(userId, target.date)) return `${person.name} avisou que não pode servir em ${day}.`;
+  const elsewhere = busyElsewhere(target.departmentId).find(item => item.userId === userId && item.date === target.date);
+  if (elsewhere) return `${person.name} já está na escala de ${findDepartment(elsewhere.departmentId)?.name} em ${day}.`;
+  const sameDay = db.events.some(event => event.departmentId === target.departmentId && event.date === target.date
+    && rolesOf(event.departmentId).some(item => event.assignments?.[item] === userId && !vacated.includes(`${event.id}|${item}`)));
+  return sameDay ? `${person.name} já está em outra função em ${day}.` : '';
+}
+// Dias publicados em que a mesma função pode ser trocada, com o motivo quando não dá.
+function swapOptions(source, role) {
+  const userId = source.assignments?.[role];
+  return db.events.filter(event => event.departmentId === source.departmentId && event.date >= saoPauloDate() && event.date !== source.date && isPublished(event) && event.assignments?.[role] !== userId)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
+    .map(event => {
+      const otherId = event.assignments?.[role] || '';
+      const vacated = [`${source.id}|${role}`, `${event.id}|${role}`];
+      return {
+        eventId: event.id, date: event.date, time: event.time, name: event.name, personName: db.users.find(item => item.id === otherId)?.name || '',
+        conflict: swapConflict(userId, event, role, vacated) || (otherId && swapConflict(otherId, source, role, vacated)) || '',
+      };
+    });
+}
 function saoPauloDate() {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
   const part = Object.fromEntries(parts.map(item => [item.type, item.value]));
@@ -582,7 +616,6 @@ function readBody(req) {
 function scopedBootstrap(user) {
   const inScope = departmentId => user.role === 'ti' || Boolean(membershipOf(user, departmentId));
   const manages = departmentId => canManageDepartment(user, departmentId);
-  const isPublished = (departmentId, month) => db.scales[scaleKey(departmentId, month)]?.status === 'published';
   const departments = db.departments.filter(dept => inScope(dept.id));
   const rows = db.users.flatMap(person => membershipsOf(person).filter(item => inScope(item.departmentId)).map(item => ({
     ...publicUser(person, manages(item.departmentId), item), ...(manages(item.departmentId) ? { editLevel: editLevel(user, person, item.departmentId) } : {}),
@@ -600,7 +633,15 @@ function scopedBootstrap(user) {
     organizations: db.departments.map(({ id, name, functions }) => ({ id, name, functions })),
     users: rows,
     requests: db.users.filter(isActive).flatMap(person => pendingOf(person).filter(item => manages(item.departmentId)).map(item => ({ ...publicUser(person, true), departmentId: item.departmentId, skills: item.skills, role: 'member', requestedAt: item.requestedAt }))),
-    events: db.events.filter(event => inScope(event.departmentId) && (manages(event.departmentId) || isPublished(event.departmentId, eventMonth(event)))),
+    // O membro vê o evento assim que é cadastrado; os nomes, só depois de publicar.
+    events: db.events.filter(event => inScope(event.departmentId)).map(event => (manages(event.departmentId) || isPublished(event) ? event : { ...event, assignments: {} })),
+    swaps: openSwaps().flatMap(swap => {
+      const event = db.events.find(item => item.id === swap.eventId);
+      const person = db.users.find(item => item.id === swap.userId);
+      const canResolve = manages(event.departmentId);
+      if (!canResolve && swap.userId !== user.id) return [];
+      return [{ ...swap, canResolve, user: { ...publicUser(person), role: rankName(person, event.departmentId), photo: canSeeCard(user, person) ? person.photo || '' : '' } }];
+    }),
     scales: Object.values(db.scales).filter(scale => inScope(scale.departmentId) && (manages(scale.departmentId) || scale.status === 'published')),
     availability: db.availability.flatMap(item => {
       const person = db.users.find(entry => entry.id === item.userId);
@@ -626,6 +667,10 @@ function validateEventInput(body, departmentId) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return 'Informe um horário válido.';
   if (!findDepartment(departmentId)) return 'Organização inválida.';
   return null;
+}
+
+function repeatedEvent(body, departmentId, exceptId = '') {
+  return db.events.some(event => event.id !== exceptId && event.departmentId === departmentId && event.date === body.date && event.time === (body.time || '18:30') && sameName(event.name) === sameName(String(body.name)));
 }
 
 function randomId(prefix) { return `${prefix}-${crypto.randomBytes(7).toString('hex')}`; }
@@ -950,6 +995,7 @@ async function handleApi(req, res, url) {
     const invalid = validateEventInput(body, departmentId);
     if (invalid) return fail(res, 400, invalid);
     if (!canManageDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+    if (repeatedEvent(body, departmentId)) return fail(res, 409, 'Esse evento já está cadastrado nesse dia. Toda a organização já consegue ver.');
     const event = { id: randomId('e'), name: String(body.name).trim(), date: body.date, time: body.time || '18:30', departmentId, assignments: {} };
     db.events.push(event);
     markDraft(departmentId, eventMonth(event));
@@ -966,6 +1012,7 @@ async function handleApi(req, res, url) {
     const invalid = validateEventInput(body, String(body.departmentId || event.departmentId));
     if (invalid) return fail(res, 400, invalid);
     if (!canManageDepartment(user, String(body.departmentId || event.departmentId))) return fail(res, 403, 'Você não administra essa organização.');
+    if (repeatedEvent(body, String(body.departmentId || event.departmentId), event.id)) return fail(res, 409, 'Já existe um evento com esse nome nesse dia.');
     const beforeMonth = eventMonth(event);
     event.name = String(body.name).trim();
     event.date = body.date;
@@ -1088,6 +1135,59 @@ async function handleApi(req, res, url) {
     scale.updatedAt = new Date().toISOString();
     await persist();
     return sendJson(res, 200, scale);
+  }
+
+  if (route === '/api/swaps/options' && method === 'GET') {
+    const event = db.events.find(item => item.id === url.searchParams.get('event'));
+    const role = String(url.searchParams.get('role') || '');
+    const manages = event && canManageDepartment(user, event.departmentId);
+    if (!event || !event.assignments?.[role] || !(manages || (event.assignments[role] === user.id && isPublished(event)))) return fail(res, 404, 'Escala não encontrada.');
+    const options = swapOptions(event, role);
+    // O motivo pode citar outra organização ou a indisponibilidade de alguém: só a liderança vê.
+    return sendJson(res, 200, manages ? options : options.filter(item => !item.conflict));
+  }
+
+  if (route === '/api/swaps' && method === 'POST') {
+    const body = await readBody(req);
+    const role = String(body.role || '');
+    const event = db.events.find(item => item.id === String(body.eventId || ''));
+    if (!event || !isPublished(event) || event.date < saoPauloDate() || event.assignments?.[role] !== user.id) return fail(res, 404, 'Você não está nessa escala.');
+    if (openSwaps().some(swap => swap.eventId === event.id && swap.role === role)) return fail(res, 409, 'Você já pediu para trocar esse dia.');
+    const targetEventId = String(body.targetEventId || '');
+    const target = targetEventId && swapOptions(event, role).find(item => item.eventId === targetEventId);
+    if (targetEventId && (!target || target.conflict)) return fail(res, 409, 'Esse dia dá conflito com outra escala. Escolha outro dia.');
+    const swap = { id: randomId('s'), eventId: event.id, role, userId: user.id, targetEventId, note: String(body.note || '').trim().slice(0, 180), createdAt: new Date().toISOString() };
+    db.swaps = [...openSwaps(), swap];
+    await persist();
+    await notify(managersToNotify(event.departmentId).filter(person => person.id !== user.id).map(person => ({ person, title: 'Pedido de troca', body: `${user.name} quer trocar o dia ${shortDate(event.date)}${target ? ` por ${shortDate(target.date)}` : ''} em ${findDepartment(event.departmentId).name}. Confira em Avisos e trocas.` })));
+    return sendJson(res, 201, swap);
+  }
+
+  const swapRoute = route.match(/^\/api\/swaps\/([a-zA-Z0-9-]+)$/);
+  if (swapRoute && ['PUT', 'DELETE'].includes(method)) {
+    const swap = openSwaps().find(item => item.id === swapRoute[1]);
+    const event = swap && db.events.find(item => item.id === swap.eventId);
+    const manages = event && canManageDepartment(user, event.departmentId);
+    if (!event || !(manages || (method === 'DELETE' && swap.userId === user.id))) return fail(res, 404, 'Esse pedido de troca não existe mais.');
+    const person = db.users.find(item => item.id === swap.userId);
+    const messages = [];
+    if (method === 'PUT') {
+      const body = await readBody(req);
+      const option = swapOptions(event, swap.role).find(item => item.eventId === String(body.targetEventId || ''));
+      if (!option) return fail(res, 409, 'Esse dia não está mais disponível para troca. Escolha outro dia.');
+      if (option.conflict) return fail(res, 409, `Conflito: ${option.conflict} Escolha outro dia.`);
+      const target = db.events.find(item => item.id === option.eventId);
+      const other = db.users.find(item => item.id === target.assignments?.[swap.role]);
+      target.assignments = { ...target.assignments, [swap.role]: person.id };
+      event.assignments[swap.role] = other?.id || '';
+      const place = findDepartment(event.departmentId).name;
+      messages.push({ person, title: 'Troca confirmada', body: `Em ${place}, você saiu do dia ${shortDate(event.date)} e agora serve em ${shortDate(target.date)}, às ${target.time}.` });
+      if (other) messages.push({ person: other, title: 'Sua escala mudou', body: `Em ${place}, você trocou com ${person.name}: saiu do dia ${shortDate(target.date)} e agora serve em ${shortDate(event.date)}, às ${event.time}.` });
+    } else if (swap.userId !== user.id) messages.push({ person, title: 'Troca não aprovada', body: `Você continua na escala do dia ${shortDate(event.date)}. Fale com a liderança se não puder servir.` });
+    db.swaps = db.swaps.filter(item => item.id !== swap.id);
+    await persist();
+    await notify(messages.filter(message => message.person.id !== user.id));
+    return sendJson(res, 200, { ok: true });
   }
 
   if (route === '/api/availability' && method === 'POST') {

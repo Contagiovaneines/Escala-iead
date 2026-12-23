@@ -135,6 +135,44 @@ test('qualquer nível entra na escala e quem não tem função pode ocupar qualq
   assert.equal((await ti('PUT', `/api/users/${boss}`, { name: 'Chefe Livre', role: 'admin', username: 'chefe', departmentId: org.id, skills: [door] })).data.released, 1);
 });
 
+test('troca de dia: a pessoa pede e a liderança só confirma dia sem conflito', async () => {
+  const month = `${NEXT_YEAR}-08`;
+  const org = async name => (await ti('POST', '/api/organizations', { name, functions: [{ name: 'Vaga' }] })).data;
+  const [main, other] = [await org('Troca A'), await org('Troca B')];
+  const role = main.functions[0].id;
+  const person = async (name, username, rank = 'member') => (await ti('POST', '/api/users', { name, username, password: 'segredo1', role: rank, departmentId: main.id, skills: [role] })).data.id;
+  const [ana, bia, caio] = [await person('Ana Troca', 'anat'), await person('Bia Troca', 'biat'), await person('Caio Troca', 'caiot')];
+  await person('Lider Troca', 'lidert', 'leader');
+  const [asker, chief, peer] = [client(), client(), client()];
+  for (const [who, username] of [[asker, 'anat'], [chief, 'lidert'], [peer, 'biat']]) await who('POST', '/api/login', { username, password: 'segredo1' });
+  const add = async (number, departmentId) => (await ti('POST', '/api/events', { name: 'Culto', date: `${month}-${number}`, departmentId })).data.id;
+  const [first, second, third] = [await add('01', main.id), await add('08', main.id), await add('15', main.id)];
+  for (const [event, personId] of [[first, ana], [second, bia], [third, caio]]) assert.equal((await ti('PUT', `/api/events/${event}/assignment`, { role, personId })).status, 200);
+  await ti('POST', `/api/scales/${month}/${main.id}/publish`);
+  // Bia também serve na outra organização no dia 1.
+  await peer('POST', '/api/memberships', { departmentId: other.id, skills: [] });
+  await ti('PUT', `/api/memberships/${other.id}/${bia}`, { approve: true });
+  const clash = await add('01', other.id);
+  assert.equal((await ti('PUT', `/api/events/${clash}/assignment`, { role: other.functions[0].id, personId: bia })).status, 200);
+
+  assert.equal((await peer('POST', '/api/swaps', { eventId: first, role })).status, 404);
+  assert.deepEqual((await asker('GET', `/api/swaps/options?event=${first}&role=${role}`)).data.map(item => item.eventId), [third]);
+  assert.equal((await asker('POST', '/api/swaps', { eventId: first, role, targetEventId: second })).status, 409);
+  assert.equal((await asker('POST', '/api/swaps', { eventId: first, role })).status, 201);
+  assert.equal((await asker('POST', '/api/swaps', { eventId: first, role })).status, 409);
+  assert.equal((await peer('GET', '/api/me')).data.swaps.length, 0);
+  const [swap] = (await chief('GET', '/api/me')).data.swaps;
+  assert.equal((await asker('PUT', `/api/swaps/${swap.id}`, { targetEventId: third })).status, 404);
+  const blocked = await chief('PUT', `/api/swaps/${swap.id}`, { targetEventId: second });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.error, /Bia Troca já está na escala de Troca B em 01\/08\. Escolha outro dia/);
+  assert.equal((await chief('PUT', `/api/swaps/${swap.id}`, { targetEventId: third })).status, 200);
+  const after = (await asker('GET', '/api/me')).data;
+  assert.deepEqual([first, second, third].map(id => after.events.find(event => event.id === id).assignments[role]), [caio, bia, ana]);
+  assert.equal(after.swaps.length, 0);
+  assert.equal(after.scales.find(scale => scale.month === month).status, 'published');
+});
+
 test('cada organização só tem as próprias funções e pode ter equipe separada', async () => {
   const org = (await ti('POST', '/api/organizations', { name: 'Apoio', functions: [{ name: 'Porta', exclusive: true }, { name: 'Som' }] })).data;
   assert.deepEqual(org.functions.map(item => item.name), ['Porta', 'Som']);
@@ -149,7 +187,8 @@ test('escala completa: montar, publicar, ver como membro e remover pessoa', asyn
   const event = (await leader('POST', '/api/events', { name: 'Culto', date: day(3), time: '18:30' })).data;
   assert.equal((await leader('POST', `/api/scales/${MONTH}/multimedia/publish`)).status, 409);
   assert.equal((await leader('POST', `/api/scales/${MONTH}/multimedia/suggest`)).data.open, 0);
-  assert.equal((await member('GET', '/api/me')).data.events.length, 0);
+  assert.deepEqual((await member('GET', '/api/me')).data.events.map(item => item.assignments), [{}]);
+  assert.equal((await admin('POST', '/api/events', { name: 'culto', date: day(3), time: '18:30' })).status, 409);
   assert.equal((await leader('POST', `/api/scales/${MONTH}/multimedia/publish`)).status, 200);
   const seen = (await member('GET', '/api/me')).data;
   assert.equal(seen.events.length, 1);

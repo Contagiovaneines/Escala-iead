@@ -36,6 +36,8 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 ## Como funciona a escala
 
 - Membro, líder, administrador e TI podem ser escalados nas organizações de que fazem parte. Quem não tem função marcada pode ocupar qualquer uma; a sugestão usa essas pessoas só quando falta quem faça a função.
+- Um evento cadastrado aparece para toda a organização; os membros veem os nomes só depois de publicar. O mesmo evento não pode ser cadastrado duas vezes.
+- Em **Minhas próximas escalas**, a pessoa pede para trocar o dia. A liderança é avisada e escolhe em **Avisos e trocas**; dias em que alguém tem outra escala (inclusive em outra organização) ou avisou que não pode ficam bloqueados. A troca não despublica a escala.
 - Cada evento tem uma vaga por função da organização. As funções são editadas em **Organizações**; uma função marcada como equipe separada não combina com outras no cadastro da pessoa.
 - Uma pessoa não pode ocupar duas funções no mesmo dia, nem em organizações diferentes. A verificação acontece no servidor.
 - A sugestão distribui os serviços por igual e pula quem avisou que não pode servir. O aviso vale até ser cancelado.

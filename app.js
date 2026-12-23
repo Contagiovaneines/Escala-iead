@@ -314,7 +314,7 @@ function render() {
   document.querySelectorAll('.user-initials').forEach(element => { element.innerHTML = user.photo ? `<img src="/api/users/${esc(user.id)}/photo?v=${esc(user.photo)}" alt="" />` : esc(initials(user.name)); });
   document.getElementById('request-count').textContent = appState.data.requests.length;
   document.getElementById('request-count').hidden = !appState.data.requests.length;
-  const openCount = appState.data.availability.filter(item => item.status === 'pending').length;
+  const openCount = appState.data.availability.filter(item => item.status === 'pending').length + appState.data.swaps.length;
   document.getElementById('open-count').textContent = openCount;
   document.getElementById('open-count').hidden = !openCount;
   document.querySelectorAll('.manager-controls').forEach(element => { element.style.display = manager ? '' : 'none'; });
@@ -326,16 +326,17 @@ function render() {
   document.getElementById('invite-button').hidden = !appState.data.isManager;
   document.querySelectorAll('.nav-item').forEach(button => button.classList.toggle('active', button.dataset.view === appState.view));
   document.querySelectorAll('.view-panel').forEach(panel => panel.classList.toggle('active', panel.id === `view-${appState.view}`));
-  const titles = { schedule: 'Escala', team: 'Equipe', events: 'Eventos', availability: 'Indisponibilidades', organizations: 'Organizações' };
+  const titles = { schedule: 'Escala', team: 'Equipe', events: 'Eventos', availability: 'Avisos e trocas', organizations: 'Organizações' };
   document.getElementById('breadcrumb-current').textContent = titles[appState.view];
   document.getElementById('schedule-title').textContent = `Escala de ${dept}`;
-  document.getElementById('schedule-subtitle').textContent = manager ? 'Revise as sugestões e confirme a escala do mês.' : 'Veja a escala publicada da sua organização.';
+  document.getElementById('schedule-subtitle').textContent = manager ? 'Revise as sugestões e confirme a escala do mês.' : 'Veja os eventos e a escala publicada da sua organização.';
   document.getElementById('schedule-eyebrow').textContent = manager ? 'GESTÃO DA EQUIPE' : dept.toLocaleUpperCase('pt-BR');
   renderDepartmentPicker();
   renderSchedule();
   renderTeam();
   renderEvents();
   renderAvailability();
+  renderSwaps();
   renderReminders();
   renderMySchedule();
   renderRequests();
@@ -367,7 +368,7 @@ function renderSchedule() {
   const openSlots = events.reduce((sum, event) => sum + rolesOf(event.departmentId).filter(role => !event.assignments?.[role]).length, 0);
   document.getElementById('stat-events').textContent = events.length;
   document.getElementById('stat-people').textContent = usersForDepartment().length;
-  document.getElementById('stat-open').textContent = openSlots;
+  document.getElementById('stat-open').textContent = manager || scale.status === 'published' ? openSlots : 0;
   document.getElementById('balance-note').textContent = scale.status === 'published' ? 'Escala confirmada para a organização.' : 'A sugestão distribui as funções com equilíbrio.';
   document.getElementById('scale-status').innerHTML = `<span class="status-pill ${scale.status === 'published' ? 'done' : ''}">${scale.status === 'published' ? 'PUBLICADA' : 'RASCUNHO'}</span>`;
   document.getElementById('schedule-empty').classList.toggle('visible', !events.length);
@@ -618,7 +619,73 @@ function renderMySchedule() {
     .flatMap(event => rolesOf(event.departmentId).filter(role => event.assignments?.[role] === user.id).map(role => ({ event, role })))
     .sort((a, b) => a.event.date.localeCompare(b.event.date) || a.event.time.localeCompare(b.event.time));
   document.getElementById('my-schedule').hidden = appState.data.isManager && !mine.length;
-  document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small></div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
+  document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small>${appState.data.swaps.some(swap => swap.eventId === event.id && swap.role === role) ? '<small class="swap-pending">Troca pedida, aguardando a liderança</small>' : `<button type="button" class="small-action" data-ask-swap="${esc(event.id)}|${esc(role)}">Pedir troca</button>`}</div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
+}
+
+function eventLabel(event) { return `${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${event.time} · ${event.name}`; }
+
+function renderSwaps() {
+  const swaps = appState.data.swaps;
+  document.getElementById('swap-section').hidden = !swaps.length;
+  const list = document.getElementById('swap-list');
+  list.innerHTML = swaps.map((swap, index) => {
+    const event = appState.data.events.find(item => item.id === swap.eventId);
+    const target = appState.data.events.find(item => item.id === swap.targetEventId);
+    return `<div class="person-row">${avatar(swap.user)}<div class="person-name">${esc(swap.user.name)} ${rankTag(swap.user.role)}<small class="person-subline">Quer sair de <b>${esc(eventLabel(event))}</b></small><small class="person-subline">${target ? `Prefere <b>${esc(eventLabel(target))}</b>` : 'Aceita outro dia'} · ${esc(fullRoleName(swap.role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small>${swap.note ? `<small class="person-subline">“${esc(swap.note)}”</small>` : ''}</div><div class="event-row-actions">${swap.canResolve ? `<button class="small-action approve" data-choose-swap="${index}">Escolher o dia</button>` : ''}<button class="small-action danger" data-drop-swap="${index}">${swap.userId === currentUser().id ? 'Cancelar pedido' : 'Recusar'}</button></div></div>`;
+  }).join('');
+  list.querySelectorAll('[data-choose-swap]').forEach(button => button.addEventListener('click', () => { const swap = swaps[button.dataset.chooseSwap]; openSwapDialog(swap.eventId, swap.role, swap); }));
+  list.querySelectorAll('[data-drop-swap]').forEach(button => button.addEventListener('click', async () => {
+    const swap = swaps[button.dataset.dropSwap];
+    const own = swap.userId === currentUser().id;
+    if (!confirm(own ? 'Cancelar o pedido de troca? Você continua no mesmo dia.' : `Recusar a troca de ${swap.user.name}? A pessoa continua no mesmo dia.`)) return;
+    try { await api(`/api/swaps/${swap.id}`, { method: 'DELETE' }); await loadApp(); toast(own ? 'Pedido cancelado.' : 'Pedido recusado.'); }
+    catch (error) { toast(error.message); await loadApp().catch(() => {}); }
+  }));
+}
+
+// Sem `swap`, a pessoa está pedindo; com ele, a liderança está escolhendo o dia.
+async function openSwapDialog(eventId, role, swap = null) {
+  let options;
+  try { options = await api(`/api/swaps/options?event=${encodeURIComponent(eventId)}&role=${encodeURIComponent(role)}`); } catch (error) { toast(error.message); return; }
+  if (!swap) options = options.filter(item => !item.conflict);
+  const event = appState.data.events.find(item => item.id === eventId);
+  appState.swapEdit = { eventId, role, swapId: swap?.id || '' };
+  document.getElementById('swap-form').reset();
+  document.getElementById('swap-title').textContent = swap ? `Trocar o dia de ${swap.user.name}` : 'Pedir troca de dia';
+  document.getElementById('swap-current').textContent = `Dia atual: ${eventLabel(event)} · ${fullRoleName(role, event.departmentId)}`;
+  const free = options.filter(item => !item.conflict);
+  const wanted = swap?.targetEventId && options.find(item => item.eventId === swap.targetEventId);
+  document.getElementById('swap-hint').textContent = !swap ? 'Escolha o dia que prefere. A liderança confirma, e até lá você continua no dia atual.'
+    : wanted?.conflict ? `O dia que a pessoa pediu dá conflito: ${wanted.conflict} Escolha outro dia.`
+      : free.length ? 'Os dias com conflito não podem ser escolhidos.' : 'Nenhum dia publicado está livre de conflito. Publique outro mês, ajuste a escala à mão ou recuse o pedido.';
+  const row = item => `<label class="swap-option ${item.conflict ? 'blocked' : ''}"><input type="radio" name="swap-target" value="${esc(item.eventId)}" ${item.conflict ? 'disabled' : ''} ${swap && !item.conflict && item.eventId === swap.targetEventId ? 'checked' : ''} required /><span><strong>${esc(eventLabel(item))}</strong><small>${item.conflict ? `Conflito: ${esc(item.conflict)}` : item.personName ? `Troca com ${esc(item.personName)}` : 'Vaga aberta'}${swap && item.eventId === swap.targetEventId ? ' · dia pedido' : ''}</small></span></label>`;
+  document.getElementById('swap-options').innerHTML = (swap ? '' : '<label class="swap-option"><input type="radio" name="swap-target" value="" checked /><span><strong>Qualquer outro dia</strong><small>A liderança escolhe</small></span></label>') + [...free, ...options.filter(item => item.conflict)].map(row).join('');
+  document.getElementById('swap-note-field').hidden = Boolean(swap);
+  document.getElementById('swap-save').textContent = swap ? 'Confirmar troca' : 'Pedir troca';
+  document.getElementById('swap-save').disabled = Boolean(swap) && !free.length;
+  document.getElementById('swap-dialog').showModal();
+}
+
+async function saveSwap(event) {
+  event.preventDefault();
+  const { eventId, role, swapId } = appState.swapEdit;
+  const targetEventId = document.querySelector('[name="swap-target"]:checked')?.value || '';
+  const button = document.getElementById('swap-save');
+  button.disabled = true;
+  try {
+    if (swapId) await api(`/api/swaps/${swapId}`, { method: 'PUT', body: { targetEventId } });
+    else await api('/api/swaps', { method: 'POST', body: { eventId, role, targetEventId, note: document.getElementById('swap-note').value } });
+    document.getElementById('swap-dialog').close();
+    await loadApp();
+    toast(swapId ? 'Troca feita. As pessoas foram avisadas.' : 'Pedido enviado para a liderança.');
+  } catch (error) {
+    toast(error.message);
+    // A escala mudou enquanto a janela estava aberta: mostra os dias de novo.
+    const swap = appState.data.swaps.find(item => item.id === swapId);
+    document.getElementById('swap-dialog').close();
+    if (error.status === 409) await openSwapDialog(eventId, role, swap); else await loadApp().catch(() => {});
+    toast(error.message);
+  } finally { if (!document.getElementById('swap-dialog').open) button.disabled = false; }
 }
 
 function fillDepartmentSelect(select, value, allowed = isAdmin) {
@@ -912,7 +979,7 @@ function renderAvailability() {
   const board = document.getElementById('availability-board');
   const requests = [...appState.data.availability].sort((a, b) => a.date.localeCompare(b.date));
   board.innerHTML = requests.map(item => `<article class="availability-row">${avatar(item.user)}<div class="availability-info"><strong>${esc(item.user.name)} · ${esc(item.user.organizations.join(', '))}</strong> ${rankTag(item.user.role)}<small>${formatDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</small>${item.note ? `<div class="availability-note">${esc(item.note)}</div>` : ''}</div><span class="status-pill ${item.status === 'resolved' ? 'done' : ''}">${item.status === 'resolved' ? 'Ciente' : 'Pendente'}</span>${item.canResolve && item.status === 'pending' ? `<button class="small-action" data-resolve="${esc(item.id)}">Marcar como visto</button>` : ''}<button class="small-action danger" data-cancel-availability="${esc(item.id)}">Cancelar aviso</button></article>`).join('');
-  document.getElementById('availability-empty').classList.toggle('visible', !requests.length);
+  document.getElementById('availability-empty').classList.toggle('visible', !requests.length && !appState.data.swaps.length);
   document.getElementById('availability-board').querySelectorAll('[data-resolve]').forEach(button => button.addEventListener('click', async () => {
     try { await api(`/api/availability/${button.dataset.resolve}`, { method: 'PATCH' }); await loadApp(); toast('Aviso marcado como visto. A pessoa continua fora das sugestões nessa data.'); }
     catch (error) { toast(error.message); }
@@ -1073,6 +1140,11 @@ document.getElementById('signup-form').addEventListener('submit', async event =>
 
 document.getElementById('open-login').addEventListener('click', () => { appState.joinTarget = appState.invite?.department.id || ''; clearInviteFromUrl(); startSession(); });
 document.getElementById('person-form').addEventListener('submit', savePerson);
+document.getElementById('swap-form').addEventListener('submit', saveSwap);
+document.getElementById('my-schedule-list').addEventListener('click', event => {
+  const button = event.target.closest('[data-ask-swap]');
+  if (button) openSwapDialog(...button.dataset.askSwap.split('|'));
+});
 document.getElementById('person-department').addEventListener('change', () => renderPersonSkills([]));
 document.getElementById('person-remove').addEventListener('click', () => setPersonActive(appState.editingPersonId, false));
 document.getElementById('add-person-button').addEventListener('click', () => openPersonDialog());
