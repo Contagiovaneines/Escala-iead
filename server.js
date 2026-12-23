@@ -24,6 +24,12 @@ const DEFAULT_FUNCTIONS = [
 const FUNCTION_COLORS = ['#ba82df', '#4da889', '#e0a644', '#4f7be8', '#d9707f', '#3aa6b9', '#8a9a3b', '#c2703d', '#7a6bd6', '#5f7186'];
 const ACCESS_RANK = { member: 0, leader: 1, admin: 2, ti: 3 };
 const MAX_DEVICES = 6;
+// Pedidos de troca só até 3 dias antes da escala.
+const SWAP_MIN_DAYS = 3;
+// Zero desliga o lembrete.
+const REMINDER_DEFAULTS = { earlyDays: 4, earlyHour: 9, eveHour: 18, hoursBefore: 3 };
+const REMINDER_HOURS = Array.from({ length: 16 }, (_, index) => index + 7);
+const REMINDER_CHOICES = { earlyDays: [0, 3, 4, 5, 6, 7], earlyHour: REMINDER_HOURS, eveHour: [0, ...REMINDER_HOURS], hoursBefore: [0, 1, 2, 3, 4, 5, 6] };
 const MAX_PHOTO_BYTES = 200 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
@@ -329,7 +335,7 @@ function swapConflict(userId, target, role, vacated) {
 // Dias publicados em que a mesma função pode ser trocada, com o motivo quando não dá.
 function swapOptions(source, role) {
   const userId = source.assignments?.[role];
-  return db.events.filter(event => event.departmentId === source.departmentId && event.date >= saoPauloDate() && event.date !== source.date && isPublished(event) && event.assignments?.[role] !== userId)
+  return db.events.filter(event => event.departmentId === source.departmentId && swapOpen(event) && event.date !== source.date && isPublished(event) && event.assignments?.[role] !== userId)
     .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
     .map(event => {
       const otherId = event.assignments?.[role] || '';
@@ -505,20 +511,68 @@ function publishedMessages(departmentId, month, events) {
   return db.users.filter(isActive).flatMap(person => {
     const mine = assignmentsOf(person, events.filter(event => event.date >= saoPauloDate()));
     if (!mine.length) return [];
-    return [{ person, title: `Escala de ${department} publicada`, body: `Você serve em: ${mine.map(({ event, role }) => `${shortDate(event.date)} (${role})`).join(', ')}.`, tag: `escala-${departmentId}-${month}` }];
+    return [{ person, title: `Escala de ${department} publicada`, body: `Você serve em: ${mine.map(({ event, role }) => `${shortDate(event.date)} (${role})`).join(', ')}.\nPrecisa trocar? Peça pelo menos ${SWAP_MIN_DAYS} dias antes.`, tag: `escala-${departmentId}-${month}` }];
   });
 }
-// Segunda: até domingo. Sexta: o fim de semana.
-function reminderMessages(today) {
-  const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
-  if (![1, 5].includes(weekday)) return [];
-  const end = new Date(Date.parse(`${today}T12:00:00Z`) + (weekday === 1 ? 6 : 2) * DAY_MS).toISOString().slice(0, 10);
-  const events = db.events.filter(event => event.date >= today && event.date <= end && db.scales[scaleKey(event.departmentId, eventMonth(event))]?.status === 'published');
-  return db.users.filter(isActive).flatMap(person => {
-    const mine = assignmentsOf(person, events);
-    if (!mine.length) return [];
-    return [{ person, title: weekday === 1 ? 'Você serve nesta semana' : 'Você serve neste fim de semana', body: mine.map(({ event, role }) => `${shortDate(event.date)} às ${event.time} · ${event.name} · ${role} (${findDepartment(event.departmentId).name})`).join('\n'), tag: `lembrete-${today}` }];
-  });
+// Horário de Brasília no formato AAAA-MM-DDTHH:MM, que pode ser comparado como texto.
+function saoPauloTime(moment = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(moment).map(item => [item.type, item.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+function addDays(date, days) { return new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10); }
+function swapOpen(event) { return event.date >= addDays(saoPauloDate(), SWAP_MIN_DAYS); }
+function remindersOf(person) { return { ...REMINDER_DEFAULTS, ...person.reminders }; }
+function readReminders(body) {
+  return Object.fromEntries(Object.entries(REMINDER_CHOICES).map(([key, choices]) => {
+    const value = Number(body[key]);
+    if (body[key] === null || body[key] === '' || !choices.includes(value)) throw badRequest('Escolha um horário de lembrete da lista.');
+    return [key, value];
+  }));
+}
+// Lembretes que já deram a hora e ainda não foram enviados. Só vale para escala publicada antes do horário:
+// quem entra depois já recebe o aviso da publicação ou da troca.
+function reminderMessages(now) {
+  const today = now.slice(0, 10);
+  const published = db.events.filter(event => event.date >= today && event.date <= addDays(today, 7) && isPublished(event));
+  const due = (event, at) => at <= now && at >= saoPauloTime(new Date(db.scales[scaleKey(event.departmentId, eventMonth(event))].publishedAt || 0));
+  const line = ({ event, role }) => `${event.time} · ${event.name} · ${role} (${findDepartment(event.departmentId).name})`;
+  return db.users.filter(person => isActive(person) && person.push?.length).flatMap(person => {
+    const mine = assignmentsOf(person, published);
+    const choice = remindersOf(person);
+    const messages = [];
+    const add = (kind, date, items, title, extra = '') => {
+      if (items.length) messages.push({ person, title, body: items.map(line).join('\n') + extra, tag: `lembrete-${date}`, ttl: 6 * 60 * 60, key: `${date}|${kind}|${person.id}` });
+    };
+    if (choice.earlyDays) {
+      const date = addDays(today, choice.earlyDays);
+      const items = mine.filter(({ event }) => event.date === date && due(event, `${today}T${String(choice.earlyHour).padStart(2, '0')}:00`));
+      const limit = choice.earlyDays === SWAP_MIN_DAYS ? 'hoje' : `até ${shortDate(addDays(date, -SWAP_MIN_DAYS))}`;
+      add('antes', date, items, `Lembrete: você serve em ${shortDate(date)}`, `\nPrecisa trocar? Peça ${limit}.`);
+    }
+    if (choice.eveHour) {
+      const date = addDays(today, 1);
+      add('vespera', date, mine.filter(({ event }) => event.date === date && due(event, `${today}T${String(choice.eveHour).padStart(2, '0')}:00`)), `Amanhã, ${shortDate(date)}, você está na escala`);
+    }
+    if (choice.hoursBefore) {
+      for (const time of new Set(mine.filter(({ event }) => event.date === today).map(({ event }) => event.time))) {
+        // Nunca antes das 6h, para não acordar ninguém de madrugada.
+        const at = [`${today}T06:00`, new Date(Date.parse(`${today}T${time}:00Z`) - choice.hoursBefore * 60 * 60 * 1000).toISOString().slice(0, 16)].sort().at(-1);
+        add(`hoje-${time}`, today, mine.filter(({ event }) => event.date === today && event.time === time && now < `${today}T${time}` && due(event, at)), `Hoje você está na escala, às ${time}`);
+      }
+    }
+    return messages;
+  }).filter(message => !db.reminded?.[message.key]);
+}
+async function sendReminders() {
+  // A prévia usa o mesmo banco do site e não deve avisar ninguém.
+  if (process.env.VERCEL_ENV === 'preview') return;
+  const messages = reminderMessages(saoPauloTime());
+  if (!messages.length) return;
+  // Marca antes de enviar: assim o mesmo lembrete nunca sai duas vezes.
+  const today = saoPauloDate();
+  db.reminded = Object.fromEntries([...Object.entries(db.reminded || {}).filter(([key]) => key.slice(0, 10) >= today), ...messages.map(message => [message.key, 1])]);
+  await persist();
+  await notify(messages.map(({ key, ...message }) => message));
 }
 
 function inviteProblem(invite) {
@@ -655,6 +709,8 @@ function scopedBootstrap(user) {
     assignableRoles: assignableRoles(user),
     invitableRoles: Object.fromEntries(departments.map(dept => [dept.id, invitableRoles(user, dept.id)])),
     pushKey: db.vapid.publicKey,
+    reminders: remindersOf(user),
+    swapFrom: addDays(saoPauloDate(), SWAP_MIN_DAYS),
   };
 }
 
@@ -683,15 +739,7 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/cron/reminders' && method === 'GET') {
     if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return fail(res, 401, 'Não autorizado.');
-    const today = saoPauloDate();
-    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
-    const messages = db.lastReminder === today || hour < 8 || hour > 20 ? [] : reminderMessages(today);
-    // Marca antes de enviar: o endereço é público e cada dia só pode gerar um lembrete.
-    if (messages.length) {
-      db.lastReminder = today;
-      await persist();
-      await notify(messages);
-    }
+    await sendReminders();
     return sendJson(res, 200, { ok: true });
   }
 
@@ -745,6 +793,8 @@ async function handleApi(req, res, url) {
   const user = currentUser(req);
   if (route === '/api/me' && method === 'GET') {
     if (!user) return fail(res, 401, 'Entre na sua conta.');
+    // Reforço do agendamento: quem abre o app também dispara os lembretes que já deram a hora.
+    await sendReminders();
     return sendJson(res, 200, scopedBootstrap(user));
   }
   if (!user) return fail(res, 401, 'Entre na sua conta.');
@@ -882,6 +932,12 @@ async function handleApi(req, res, url) {
     await persist();
     if (subscription) await notify([{ person: { push: [subscription] }, title: 'Notificações ativadas', body: 'Você vai receber aqui os avisos da sua escala.', tag: 'teste' }]);
     return sendJson(res, 200, { ok: true });
+  }
+
+  if (route === '/api/reminders' && method === 'PUT') {
+    user.reminders = readReminders(await readBody(req));
+    await persist();
+    return sendJson(res, 200, user.reminders);
   }
 
   if (route === '/api/memberships' && method === 'POST') {
@@ -1152,6 +1208,7 @@ async function handleApi(req, res, url) {
     const role = String(body.role || '');
     const event = db.events.find(item => item.id === String(body.eventId || ''));
     if (!event || !isPublished(event) || event.date < saoPauloDate() || event.assignments?.[role] !== user.id) return fail(res, 404, 'Você não está nessa escala.');
+    if (!swapOpen(event)) return fail(res, 400, `A troca precisa ser pedida pelo menos ${SWAP_MIN_DAYS} dias antes. Fale direto com a liderança.`);
     if (openSwaps().some(swap => swap.eventId === event.id && swap.role === role)) return fail(res, 409, 'Você já pediu para trocar esse dia.');
     const targetEventId = String(body.targetEventId || '');
     const target = targetEventId && swapOptions(event, role).find(item => item.eventId === targetEventId);

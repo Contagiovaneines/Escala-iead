@@ -37,7 +37,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 
 - Membro, líder, administrador e TI podem ser escalados nas organizações de que fazem parte. Quem não tem função marcada pode ocupar qualquer uma; a sugestão usa essas pessoas só quando falta quem faça a função.
 - Um evento cadastrado aparece para toda a organização; os membros veem os nomes só depois de publicar. O mesmo evento não pode ser cadastrado duas vezes.
-- Em **Minhas próximas escalas**, a pessoa pede para trocar o dia. A liderança é avisada e escolhe em **Avisos e trocas**; dias em que alguém tem outra escala (inclusive em outra organização) ou avisou que não pode ficam bloqueados. A troca não despublica a escala.
+- Em **Minhas próximas escalas**, a pessoa pede para trocar o dia, até 3 dias antes. A liderança é avisada e escolhe em **Avisos e trocas**; dias em que alguém tem outra escala (inclusive em outra organização) ou avisou que não pode ficam bloqueados. A troca não despublica a escala.
 - Cada evento tem uma vaga por função da organização. As funções são editadas em **Organizações**; uma função marcada como equipe separada não combina com outras no cadastro da pessoa.
 - Uma pessoa não pode ocupar duas funções no mesmo dia, nem em organizações diferentes. A verificação acontece no servidor.
 - A sugestão distribui os serviços por igual e pula quem avisou que não pode servir. O aviso vale até ser cancelado.
@@ -60,8 +60,9 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 ## Instalação e notificações
 
 - No primeiro acesso, o app mostra como instalar e ativar as notificações no iPhone, Android ou Windows. O guia também fica em **Minha conta**.
-- As notificações chegam com o app fechado: escala publicada, lembretes de segunda e sexta, pedidos de entrada e avisos de indisponibilidade. No iPhone, exigem iOS 16.4 e o app adicionado à Tela de Início.
-- Os lembretes saem pelo agendamento em `vercel.json` (segunda e sexta, perto das 9h de Brasília). As chaves de envio são criadas sozinhas e ficam no banco. Definir `CRON_SECRET` no Vercel é opcional: restringe o endereço do agendamento.
+- As notificações chegam com o app fechado: escala publicada, lembretes dos dias de servir, pedidos de entrada e avisos de indisponibilidade. No iPhone, exigem iOS 16.4 e o app adicionado à Tela de Início.
+- Lembretes padrão: 4 dias antes às 9h, na véspera às 18h e 3 horas antes do evento (nunca antes das 6h). Cada pessoa muda os seus em **Minha conta → Horários dos lembretes**.
+- Quem dispara os lembretes é `.github/workflows/lembretes.yml`, a cada 15 minutos (o GitHub pode atrasar). O agendamento diário de `vercel.json` e a abertura do app servem de reforço, e um lembrete nunca sai duas vezes. O GitHub pausa agendamentos de repositórios públicos após 60 dias sem alterações: reative na aba **Actions**. Se definir `CRON_SECRET` no Vercel, cadastre o mesmo valor em **Settings → Secrets → Actions**. As chaves de envio são criadas sozinhas e ficam no banco. Definir `CRON_SECRET` no Vercel é opcional: restringe o endereço do agendamento.
 
 ## Dados e publicação no Vercel
 

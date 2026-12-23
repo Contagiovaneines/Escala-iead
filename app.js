@@ -619,7 +619,7 @@ function renderMySchedule() {
     .flatMap(event => rolesOf(event.departmentId).filter(role => event.assignments?.[role] === user.id).map(role => ({ event, role })))
     .sort((a, b) => a.event.date.localeCompare(b.event.date) || a.event.time.localeCompare(b.event.time));
   document.getElementById('my-schedule').hidden = appState.data.isManager && !mine.length;
-  document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small>${appState.data.swaps.some(swap => swap.eventId === event.id && swap.role === role) ? '<small class="swap-pending">Troca pedida, aguardando a liderança</small>' : `<button type="button" class="small-action" data-ask-swap="${esc(event.id)}|${esc(role)}">Pedir troca</button>`}</div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
+  document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small>${appState.data.swaps.some(swap => swap.eventId === event.id && swap.role === role) ? '<small class="swap-pending">Troca pedida, aguardando a liderança</small>' : event.date < appState.data.swapFrom ? '<small>Prazo de troca encerrado. Fale com a liderança.</small>' : `<button type="button" class="small-action" data-ask-swap="${esc(event.id)}|${esc(role)}">Pedir troca</button>`}</div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
 }
 
 function eventLabel(event) { return `${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${event.time} · ${event.name}`; }
@@ -1002,27 +1002,43 @@ function nextDay(date, wantedDay) {
 }
 
 function renderReminders() {
-  const list = document.getElementById('reminder-list');
   const user = currentUser();
-  const today = parseDate(localDate());
-  const monday = nextDay(today, 1);
-  const friday = nextDay(today, 5);
-  const sundayCutoff = new Date(monday); sundayCutoff.setDate(monday.getDate() + 6);
-  const weekendCutoff = new Date(friday); weekendCutoff.setDate(friday.getDate() + 2);
-  const events = appState.data.events.filter(event => {
-    if (!event.date || parseDate(event.date) < today) return false;
-    const assignedToUser = rolesOf(event.departmentId).some(role => event.assignments?.[role] === user.id);
-    return isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : assignedToUser;
-  });
-  const reminders = [];
-  for (const event of events) {
-    const date = parseDate(event.date);
-    const assignment = rolesOf(event.departmentId).find(role => event.assignments?.[role] === user.id);
-    const description = assignment ? `Você está em ${fullRoleName(assignment, event.departmentId)} · ${event.name} · ${departmentName(event.departmentId)}` : `${event.name} · ${departmentName(event.departmentId)}`;
-    if (date.getDay() === 0 && date >= monday && date <= sundayCutoff) reminders.push({ label: 'Aviso de segunda', event, description });
-    if ((date.getDay() === 6 || date.getDay() === 0) && date >= friday && date <= weekendCutoff) reminders.push({ label: 'Aviso de sexta', event, description });
-  }
-  list.innerHTML = reminders.length ? reminders.slice(0, 5).map(item => `<div class="reminder-item"><strong>${item.label}</strong><small>${esc(item.description)} · ${formatDate(item.event.date, { weekday: 'short', day: 'numeric', month: 'short' })}</small></div>`).join('') : '<div class="reminder-empty">Nenhum lembrete nos próximos dias. Se o app estiver aberto na segunda ou na sexta, o navegador avisa.</div>';
+  const today = localDate();
+  const week = parseDate(today); week.setDate(week.getDate() + 7);
+  const events = appState.data.events.filter(event => event.date >= today && parseDate(event.date) <= week && (isManager(event.departmentId) || rolesOf(event.departmentId).some(role => event.assignments?.[role] === user.id)))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+  document.getElementById('reminder-list').innerHTML = events.slice(0, 5).map(event => {
+    const days = Math.round((parseDate(event.date) - parseDate(today)) / 86400000);
+    const role = rolesOf(event.departmentId).find(item => event.assignments?.[item] === user.id);
+    return `<div class="reminder-item"><strong>${days === 0 ? 'Hoje' : days === 1 ? 'Amanhã' : `Em ${days} dias`}${role ? ' · você está na escala' : ''}</strong><small>${esc(eventLabel(event))} · ${esc(role ? `${fullRoleName(role, event.departmentId)} · ` : '')}${esc(departmentName(event.departmentId))}</small></div>`;
+  }).join('') || '<div class="reminder-empty">Nada nos próximos 7 dias.</div>';
+}
+
+function openReminders() {
+  const current = appState.data.reminders;
+  const hours = Array.from({ length: 16 }, (_, index) => [index + 7, `${index + 7}h`]);
+  const fill = (key, options) => { document.querySelector(`#reminders-form [name="${key}"]`).innerHTML = options.map(([value, label]) => `<option value="${value}" ${value === current[key] ? 'selected' : ''}>${label}</option>`).join(''); };
+  fill('earlyDays', [[0, 'Não avisar'], ...[3, 4, 5, 6, 7].map(days => [days, `${days} dias antes`])]);
+  fill('earlyHour', hours);
+  fill('eveHour', [[0, 'Não avisar'], ...hours.map(([value, label]) => [value, `Às ${label}`])]);
+  fill('hoursBefore', [[0, 'Não avisar'], ...[1, 2, 3, 4, 5, 6].map(count => [count, `${count} ${count === 1 ? 'hora' : 'horas'} antes`])]);
+  document.getElementById('reminders-off').hidden = pushActive;
+  syncReminderHour();
+  document.getElementById('reminders-dialog').showModal();
+}
+function syncReminderHour() {
+  const form = document.getElementById('reminders-form');
+  form.elements.earlyHour.disabled = form.elements.earlyDays.value === '0';
+}
+async function saveReminders(event) {
+  event.preventDefault();
+  const fields = event.target.elements;
+  const body = Object.fromEntries(['earlyDays', 'earlyHour', 'eveHour', 'hoursBefore'].map(key => [key, Number(fields[key].value)]));
+  try {
+    appState.data.reminders = await api('/api/reminders', { method: 'PUT', body });
+    document.getElementById('reminders-dialog').close();
+    toast('Horários dos lembretes salvos.');
+  } catch (error) { toast(error.message); }
 }
 
 function switchView(view) {
@@ -1141,6 +1157,9 @@ document.getElementById('signup-form').addEventListener('submit', async event =>
 document.getElementById('open-login').addEventListener('click', () => { appState.joinTarget = appState.invite?.department.id || ''; clearInviteFromUrl(); startSession(); });
 document.getElementById('person-form').addEventListener('submit', savePerson);
 document.getElementById('swap-form').addEventListener('submit', saveSwap);
+document.getElementById('reminders-form').addEventListener('submit', saveReminders);
+document.querySelector('#reminders-form [name="earlyDays"]').addEventListener('change', syncReminderHour);
+document.querySelectorAll('[data-open-reminders]').forEach(button => button.addEventListener('click', () => { button.closest('dialog')?.close(); openReminders(); }));
 document.getElementById('my-schedule-list').addEventListener('click', event => {
   const button = event.target.closest('[data-ask-swap]');
   if (button) openSwapDialog(...button.dataset.askSwap.split('|'));

@@ -357,10 +357,47 @@ test('notificações: só serviços oficiais, avisa quem foi escalado e esquece 
   assert.equal((await ti('POST', `/api/scales/${month}/multimedia/publish`)).status, 200);
   assert.ok(sent.some(message => message.endpoint.endsWith('/vivo') && /Fotos/.test(message.body)));
   assert.deepEqual(JSON.parse(fs.readFileSync(STORE, 'utf8')).users.find(user => user.id === id).push.map(item => item.endpoint), ['https://fcm.googleapis.com/vivo']);
-  assert.deepEqual(reminderMessages(monday).filter(message => message.person.id === id).map(message => message.title), ['Você serve nesta semana']);
-  assert.deepEqual(reminderMessages(sunday), []);
+  // Lembretes: 4 dias antes às 9h, véspera às 18h e 3 horas antes, sem repetir nem passar da hora.
+  const store = JSON.parse(fs.readFileSync(STORE, 'utf8'));
+  store.scales[`multimedia|${month}`].publishedAt = '2020-01-01T00:00:00.000Z';
+  fs.writeFileSync(STORE, JSON.stringify(store));
+  await ti('GET', '/api/me');
+  const before = days => new Date(Date.parse(`${sunday}T12:00:00Z`) - days * 86400000).toISOString().slice(0, 10);
+  const titles = now => reminderMessages(now).filter(message => message.person.id === id).map(message => message.title.split(/[:,]/)[0]);
+  const early = reminderMessages(`${before(4)}T09:05`).find(message => message.person.id === id);
+  assert.match(early.body, new RegExp(`Fotos .*\\nPrecisa trocar\\? Peça até ${before(3).slice(8)}/${before(3).slice(5, 7)}\\.`));
+  assert.deepEqual([`${before(4)}T08:59`, `${before(3)}T09:05`, `${before(1)}T17:59`, `${before(1)}T18:00`, `${sunday}T15:29`, `${sunday}T15:30`, `${sunday}T18:30`].map(titles),
+    [[], [], [], ['Amanhã'], [], ['Hoje você está na escala'], []]);
+  assert.equal((await guest('PUT', '/api/reminders', { earlyDays: 2, earlyHour: 9, eveHour: 18, hoursBefore: 3 })).status, 400);
+  assert.equal((await guest('PUT', '/api/reminders', { earlyDays: 0, earlyHour: 9, eveHour: 20, hoursBefore: 1 })).status, 200);
+  assert.deepEqual([`${before(4)}T09:05`, `${before(1)}T19:00`, `${before(1)}T20:00`, `${sunday}T15:30`, `${sunday}T17:30`].map(titles), [[], [], ['Amanhã'], [], ['Hoje você está na escala']]);
   const raw = (await ti('GET', '/api/me')).data;
   assert.ok(!JSON.stringify(raw).includes('privateKey') && !JSON.stringify(raw).includes('/vivo'));
+});
+
+test('lembrete sai uma vez só e a troca respeita o prazo de 3 dias', async () => {
+  const at = days => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date(Date.now() + days * 86400000));
+  const org = (await ti('POST', '/api/organizations', { name: 'Prazo', functions: [{ name: 'Vaga' }] })).data;
+  const role = org.functions[0].id;
+  const id = (await ti('POST', '/api/users', { name: 'Pessoa Prazo', username: 'prazo', password: 'segredo1', departmentId: org.id, skills: [] })).data.id;
+  const who = client();
+  await who('POST', '/api/login', { username: 'prazo', password: 'segredo1' });
+  await who('PUT', '/api/push', { endpoint: 'https://fcm.googleapis.com/prazo', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } });
+  const events = [];
+  for (const days of [0, 2, 3]) events.push((await ti('POST', '/api/events', { name: 'Culto', date: at(days), time: '23:59', departmentId: org.id })).data.id);
+  for (const event of events) await ti('PUT', `/api/events/${event}/assignment`, { role, personId: id });
+  for (const month of new Set([0, 2, 3].map(days => at(days).slice(0, 7)))) assert.equal((await ti('POST', `/api/scales/${month}/${org.id}/publish`)).status, 200);
+  assert.equal((await who('POST', '/api/swaps', { eventId: events[1], role })).status, 400);
+  assert.equal((await who('POST', '/api/swaps', { eventId: events[2], role })).status, 201);
+  // Simula o horário do lembrete sem depender da hora em que o teste roda.
+  const store = JSON.parse(fs.readFileSync(STORE, 'utf8'));
+  for (const scale of Object.values(store.scales)) if (scale.departmentId === org.id) scale.publishedAt = '2020-01-01T00:00:00.000Z';
+  store.events.find(event => event.id === events[0]).date = at(1);
+  store.users.find(user => user.id === id).reminders = { eveHour: 0.01, earlyDays: 0, hoursBefore: 0 };
+  fs.writeFileSync(STORE, JSON.stringify(store));
+  sent.length = 0;
+  await Promise.all([ti('GET', '/api/cron/reminders'), ti('GET', '/api/cron/reminders'), who('GET', '/api/me')]);
+  assert.equal(sent.filter(message => message.endpoint.endsWith('/prazo') && /^Amanhã/.test(message.title)).length, 1);
 });
 
 test('gravações simultâneas não se perdem', async () => {

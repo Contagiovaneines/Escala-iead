@@ -18,10 +18,10 @@ const push = {
   createKeys: () => webpush.generateVAPIDKeys(),
   readSubscription,
   // Devolve true se o aparelho não recebe mais avisos e deve ser esquecido.
-  async send(subscription, message, keys) {
+  async send(subscription, { ttl = 24 * 60 * 60, ...message }, keys) {
     const site = process.env.VERCEL_PROJECT_PRODUCTION_URL || 'escala.example.com';
     try {
-      await webpush.sendNotification(subscription, JSON.stringify(message), { vapidDetails: { subject: `https://${site}`, ...keys }, TTL: 24 * 60 * 60, timeout: 5000 });
+      await webpush.sendNotification(subscription, JSON.stringify(message), { vapidDetails: { subject: `https://${site}`, ...keys }, TTL: ttl, urgency: 'high', timeout: 5000 });
       return false;
     } catch (error) {
       if (error.statusCode === 404 || error.statusCode === 410) return true;

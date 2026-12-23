@@ -1,0 +1,21 @@
+name: Lembretes da escala
+
+# O plano gratuito do Vercel só agenda uma vez por dia. Este agendamento chama o site
+# a cada 15 minutos, das 6h às 22h45 de Brasília; o site decide o que enviar e nunca repete.
+on:
+  schedule:
+    - cron: '7,22,37,52 9-23 * * *'
+    - cron: '7,22,37,52 0-1 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  lembretes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Enviar os lembretes que deram a hora
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: curl -fsS --retry 3 --max-time 40 -H "Authorization: Bearer $CRON_SECRET" https://escala-iead.vercel.app/api/cron/reminders
