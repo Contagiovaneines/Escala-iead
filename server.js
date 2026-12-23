@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { suggestAssignments, nextCandidate } = require('./scheduler');
+const push = require('./push');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
@@ -20,10 +21,12 @@ const DEFAULT_FUNCTIONS = [
 ];
 const FUNCTION_COLORS = ['#ba82df', '#4da889', '#e0a644', '#4f7be8', '#d9707f', '#3aa6b9', '#8a9a3b', '#c2703d', '#7a6bd6', '#5f7186'];
 const ACCESS_RANK = { member: 0, leader: 1, admin: 2, ti: 3 };
+const MAX_DEVICES = 6;
 const MAX_PHOTO_BYTES = 200 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.png': 'image/png' };
+const STATIC_FILES = new Set(['index.html', 'styles.css', 'app.js', 'sw.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png']);
 const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.VERCEL ? '' : 'local-demo-secret-change-before-deploy');
 let db = null;
 let dbVersion = 0;
@@ -114,6 +117,14 @@ async function neonSql() {
 }
 
 async function refreshDatabase() {
+  await readDatabase();
+  if (!db.vapid) {
+    db.vapid = push.createKeys();
+    await persist();
+  }
+}
+
+async function readDatabase() {
   if (!process.env.DATABASE_URL) {
     db = readLocalDatabase();
     dbVersion = 0;
@@ -211,6 +222,7 @@ function canAdminDepartment(user, departmentId) { return rankIn(user, department
 function canManagePerson(user, person) { return membershipsOf(person).some(item => canManageDepartment(user, item.departmentId)); }
 function canSeePhoto(user, person) { return user.id === person.id || canManagePerson(user, person) || pendingOf(person).some(item => canManageDepartment(user, item.departmentId)); }
 function assignableRoles(user) { return user.role === 'ti' ? ['member', 'leader', 'admin', 'ti'] : canInvite(user) ? ['member', 'leader'] : []; }
+function invitableRoles(user, departmentId) { return [[], ['member'], ['member', 'leader'], ['member', 'leader', 'admin']][rankIn(user, departmentId)] || []; }
 // 'full' edita o cadastro inteiro (inclusive senha); 'membership', nível e funções nesta organização; 'skills', só as funções.
 function editLevel(actor, target, departmentId) {
   if (!membershipOf(target, departmentId)) return null;
@@ -347,6 +359,47 @@ function readFunctions(value, current = []) {
   });
 }
 
+function managersToNotify(departmentId) {
+  const managers = db.users.filter(person => isActive(person) && canManageDepartment(person, departmentId));
+  const local = managers.filter(person => person.role !== 'ti');
+  return local.length ? local : managers;
+}
+// Chamar só depois de persist(): uma falha aqui não pode desfazer nem repetir o que a pessoa fez.
+async function notify(messages) {
+  const gone = new Set();
+  await Promise.allSettled(messages.flatMap(({ person, ...message }) => (person.push || []).map(async subscription => {
+    if (await push.send(subscription, message, db.vapid)) gone.add(subscription.endpoint);
+  })));
+  if (!gone.size) return;
+  for (const person of db.users) if (person.push) person.push = person.push.filter(item => !gone.has(item.endpoint));
+  await persist().catch(() => {});
+}
+function shortDate(date) { return `${date.slice(8)}/${date.slice(5, 7)}`; }
+function assignmentsOf(person, events) {
+  return events.flatMap(event => (findDepartment(event.departmentId)?.functions || []).filter(item => event.assignments?.[item.id] === person.id).map(item => ({ event, role: item.name })))
+    .sort((a, b) => a.event.date.localeCompare(b.event.date) || a.event.time.localeCompare(b.event.time));
+}
+function publishedMessages(departmentId, month, events) {
+  const department = findDepartment(departmentId).name;
+  return db.users.filter(isActive).flatMap(person => {
+    const mine = assignmentsOf(person, events.filter(event => event.date >= saoPauloDate()));
+    if (!mine.length) return [];
+    return [{ person, title: `Escala de ${department} publicada`, body: `Você serve em: ${mine.map(({ event, role }) => `${shortDate(event.date)} (${role})`).join(', ')}.`, tag: `escala-${departmentId}-${month}` }];
+  });
+}
+// Segunda: até domingo. Sexta: o fim de semana.
+function reminderMessages(today) {
+  const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+  if (![1, 5].includes(weekday)) return [];
+  const end = new Date(Date.parse(`${today}T12:00:00Z`) + (weekday === 1 ? 6 : 2) * DAY_MS).toISOString().slice(0, 10);
+  const events = db.events.filter(event => event.date >= today && event.date <= end && db.scales[scaleKey(event.departmentId, eventMonth(event))]?.status === 'published');
+  return db.users.filter(isActive).flatMap(person => {
+    const mine = assignmentsOf(person, events);
+    if (!mine.length) return [];
+    return [{ person, title: weekday === 1 ? 'Você serve nesta semana' : 'Você serve neste fim de semana', body: mine.map(({ event, role }) => `${shortDate(event.date)} às ${event.time} · ${event.name} · ${role} (${findDepartment(event.departmentId).name})`).join('\n'), tag: `lembrete-${today}` }];
+  });
+}
+
 function inviteProblem(invite) {
   if (!invite) return 'Este convite não existe ou foi cancelado. Peça um novo link.';
   if (Date.parse(invite.expiresAt) < Date.now()) return 'Este convite venceu. Peça um novo link.';
@@ -355,7 +408,7 @@ function inviteProblem(invite) {
   return null;
 }
 function canSeeInvite(user, invite) {
-  return canAdminDepartment(user, invite.departmentId) && assignableRoles(user).includes(invite.role);
+  return invitableRoles(user, invite.departmentId).includes(invite.role);
 }
 
 function loginKey(req, username) {
@@ -472,6 +525,8 @@ function scopedBootstrap(user) {
     canInvite: canInvite(user),
     canManageOrganizations: user.role === 'ti',
     assignableRoles: assignableRoles(user),
+    invitableRoles: Object.fromEntries(departments.map(dept => [dept.id, invitableRoles(user, dept.id)])),
+    pushKey: db.vapid.publicKey,
   };
 }
 
@@ -493,6 +548,20 @@ async function handleApi(req, res, url) {
   await refreshDatabase();
   const method = req.method;
   const route = url.pathname;
+
+  if (route === '/api/cron/reminders' && method === 'GET') {
+    if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return fail(res, 401, 'Não autorizado.');
+    const today = saoPauloDate();
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
+    const messages = db.lastReminder === today || hour < 8 || hour > 20 ? [] : reminderMessages(today);
+    // Marca antes de enviar: o endereço é público e cada dia só pode gerar um lembrete.
+    if (messages.length) {
+      db.lastReminder = today;
+      await persist();
+      await notify(messages);
+    }
+    return sendJson(res, 200, { ok: true });
+  }
 
   const publicInvite = route.match(/^\/api\/invites\/([a-zA-Z0-9_-]+)$/);
   if (publicInvite && method === 'GET') {
@@ -605,6 +674,7 @@ async function handleApi(req, res, url) {
         target.extra = target.extra.filter(item => item.departmentId !== next.departmentId);
       } else {
         target.active = false;
+        target.push = [];
         target.extra = [];
         target.sessionVersion = (target.sessionVersion || 0) + 1;
       }
@@ -655,6 +725,19 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { photo: user.photo });
   }
 
+  if (route === '/api/push' && ['PUT', 'DELETE'].includes(method)) {
+    const body = await readBody(req);
+    const endpoint = String(body.endpoint || '');
+    const subscription = method === 'PUT' ? push.readSubscription(body) : null;
+    if (method === 'PUT' && !subscription) return fail(res, 400, 'Este navegador não oferece notificações compatíveis.');
+    // Um aparelho avisa só quem está usando a conta nele.
+    for (const person of db.users) if (person.push && (method === 'PUT' || person.id === user.id)) person.push = person.push.filter(item => item.endpoint !== endpoint);
+    if (subscription) user.push = [...(user.push || []), subscription].slice(-MAX_DEVICES);
+    await persist();
+    if (subscription) await notify([{ person: { push: [subscription] }, title: 'Notificações ativadas', body: 'Você vai receber aqui os avisos da sua escala.', tag: 'teste' }]);
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (route === '/api/memberships' && method === 'POST') {
     const body = await readBody(req);
     const departmentId = String(body.departmentId || '');
@@ -665,6 +748,7 @@ async function handleApi(req, res, url) {
     const status = user.role === 'ti' ? 'active' : 'pending';
     user.extra = [...(user.extra || []), { departmentId, skills, role: 'member', status, requestedAt: new Date().toISOString() }];
     await persist();
+    if (status === 'pending') await notify(managersToNotify(departmentId).map(person => ({ person, title: 'Pedido para entrar', body: `${user.name} quer entrar em ${findDepartment(departmentId).name}. Confira em Equipe.` })));
     return sendJson(res, 201, { status });
   }
 
@@ -686,16 +770,16 @@ async function handleApi(req, res, url) {
     if (body.approve === true) Object.assign(request, { status: 'active', role: 'member', approvedById: user.id, approvedAt: new Date().toISOString() });
     else target.extra = target.extra.filter(item => item !== request);
     await persist();
+    if (body.approve === true) await notify([{ person: target, title: 'Entrada confirmada', body: `Você já pode ver a escala de ${findDepartment(departmentId).name}.` }]);
     return sendJson(res, 200, { ok: true });
   }
 
   if (route === '/api/invites' && method === 'POST') {
-    if (!canInvite(user)) return fail(res, 403, 'Só administrador ou TI pode convidar pessoas.');
     const body = await readBody(req);
     const departmentId = String(body.departmentId || user.departmentId);
-    if (!findDepartment(departmentId) || !canAdminDepartment(user, departmentId)) return fail(res, 403, 'Você não administra essa organização.');
+    if (!findDepartment(departmentId) || !canManageDepartment(user, departmentId)) return fail(res, 403, 'Só líder, administrador ou TI pode convidar para esta organização.');
     const role = String(body.role || 'member');
-    if (role === 'ti' || !assignableRoles(user).includes(role)) return fail(res, 403, 'Você não pode convidar para esse nível de acesso.');
+    if (!invitableRoles(user, departmentId).includes(role)) return fail(res, 403, 'Você não pode convidar para esse nível de acesso.');
     const days = [1, 7, 30].includes(Number(body.days)) ? Number(body.days) : 7;
     // Link reutilizável só para membros: um link de gestor repassado daria acesso a qualquer um.
     const maxUses = role === 'member' && body.multiple ? 0 : 1;
@@ -884,6 +968,7 @@ async function handleApi(req, res, url) {
     scale.updatedAt = scale.publishedAt;
     scale.confirmedById = user.id;
     await persist();
+    await notify(publishedMessages(departmentId, month, events));
     return sendJson(res, 200, scale);
   }
 
@@ -913,6 +998,8 @@ async function handleApi(req, res, url) {
     const item = { id: randomId('a'), userId: target.id, date, note: String(body.note || '').trim().slice(0, 180), status: 'pending', createdAt: new Date().toISOString() };
     db.availability.push(item);
     await persist();
+    const managers = new Set(membershipsOf(target).flatMap(entry => managersToNotify(entry.departmentId)).filter(person => person.id !== user.id));
+    await notify([...managers].map(person => ({ person, title: 'Aviso de indisponibilidade', body: `${target.name} não pode servir em ${shortDate(date)}.` })));
     return sendJson(res, 201, item);
   }
 
@@ -943,7 +1030,7 @@ async function handleApi(req, res, url) {
 
 function serveStatic(req, res, pathname) {
   const relative = pathname === '/' ? 'index.html' : pathname.slice(1);
-  if (!['index.html', 'styles.css', 'app.js'].includes(relative)) {
+  if (!STATIC_FILES.has(relative)) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Not found');
   }
@@ -972,7 +1059,7 @@ async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (url.pathname.startsWith('/api/')) {
     try {
-      if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
         const parsed = await readBody(req);
         req.body = parsed && typeof parsed === 'object' ? parsed : {};
       }
@@ -997,4 +1084,4 @@ if (require.main === module) {
   }).catch(error => { console.error(error); process.exitCode = 1; });
 }
 
-module.exports = { handler };
+module.exports = { handler, reminderMessages };

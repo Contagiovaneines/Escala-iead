@@ -14,9 +14,10 @@
     "start": "node server.js",
     "dev": "node server.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check scheduler.js && node --check app.js && node --check api/[...route].js"
+    "check": "node --check server.js && node --check scheduler.js && node --check push.js && node --check sw.js && node --check app.js && node --check api/[...route].js"
   },
   "dependencies": {
-    "@neondatabase/serverless": "1.2.1"
+    "@neondatabase/serverless": "1.2.1",
+    "web-push": "3.6.7"
   }
 }

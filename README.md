@@ -18,7 +18,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 |---|---|
 | TI | Tudo, em todas as organizações: criar organizações e contas de qualquer nível, inclusive administradores e outros TI |
 | Administrador | Adicionar, convidar, editar e remover membros e líderes, editar as funções e montar a escala da própria organização |
-| Líder | Montar e publicar a escala e ajustar as funções dos membros da própria organização |
+| Líder | Convidar membros por link, confirmar pedidos de entrada, montar e publicar a escala e ajustar as funções dos membros da própria organização |
 | Membro | Ver a escala publicada e avisar quando não pode servir |
 
 ## Pessoas e convites
@@ -40,7 +40,12 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - Ao trocar ou remover alguém de uma vaga, o app redistribui as datas seguintes do mês e a escala volta para rascunho até ser publicada de novo.
 - **Copiar escala** gera o texto do mês publicado para colar no WhatsApp.
 - Cultos de domingo podem ser cadastrados em lote. Novos eventos começam às 18h30, e o horário pode ser alterado.
-- Os lembretes de segunda e sexta dependem da permissão do navegador e de o app estar aberto nesses dias.
+
+## Instalação e notificações
+
+- No primeiro acesso, o app mostra como instalar e ativar as notificações no iPhone, Android ou Windows. O guia também fica em **Minha conta**.
+- As notificações chegam com o app fechado: escala publicada, lembretes de segunda e sexta, pedidos de entrada e avisos de indisponibilidade. No iPhone, exigem iOS 16.4 e o app adicionado à Tela de Início.
+- Os lembretes saem pelo agendamento em `vercel.json` (segunda e sexta, perto das 9h de Brasília). As chaves de envio são criadas sozinhas e ficam no banco. Definir `CRON_SECRET` no Vercel é opcional: restringe o endereço do agendamento.
 
 ## Dados e publicação no Vercel
 

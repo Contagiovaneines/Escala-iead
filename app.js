@@ -285,7 +285,6 @@ async function loadApp() {
   setConnected(true);
   render();
   syncConflictState();
-  checkBrowserReminders();
 }
 
 function setConnected(connected) {
@@ -314,6 +313,7 @@ function render() {
   document.querySelectorAll('.inviter-only').forEach(element => { element.hidden = !appState.data.canInvite; });
   document.querySelectorAll('.ti-only').forEach(element => { element.hidden = !appState.data.canManageOrganizations; });
   document.getElementById('leader-note').hidden = appState.data.canInvite;
+  document.getElementById('invite-button').hidden = !appState.data.isManager;
   document.querySelectorAll('.nav-item').forEach(button => button.classList.toggle('active', button.dataset.view === appState.view));
   document.querySelectorAll('.view-panel').forEach(panel => panel.classList.toggle('active', panel.id === `view-${appState.view}`));
   const titles = { schedule: 'Escala', team: 'Equipe', events: 'Eventos', availability: 'Indisponibilidades', organizations: 'Organizações' };
@@ -551,8 +551,8 @@ function renderMySchedule() {
   document.getElementById('my-schedule-list').innerHTML = mine.slice(0, 6).map(({ event, role }) => `<div class="my-event"><strong>${formatDate(event.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(event.time)}</strong><span>${esc(event.name)}</span><small>${roleDot(role, event.departmentId)}${esc(fullRoleName(role, event.departmentId))} · ${esc(departmentName(event.departmentId))}</small></div>`).join('') || '<p class="rail-description">Você ainda não está em nenhuma escala publicada.</p>';
 }
 
-function fillDepartmentSelect(select, value) {
-  const departments = appState.data.departments.filter(item => isAdmin(item.id));
+function fillDepartmentSelect(select, value, allowed = isAdmin) {
+  const departments = appState.data.departments.filter(item => allowed(item.id));
   if (!departments.some(item => item.id === value)) value = departments[0]?.id;
   select.innerHTML = departments.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
   select.value = value;
@@ -636,13 +636,18 @@ function shareInvite(invite) {
   window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 }
 
+function renderInviteRoles() {
+  const roles = appState.data.invitableRoles[document.getElementById('invite-department').value] || [];
+  document.getElementById('invite-role').innerHTML = roles.map(role => `<option value="${role}">${roleTitle(role)}</option>`).join('');
+  document.getElementById('invite-uses').disabled = false;
+}
+
 function openInviteDialog() {
   document.getElementById('invite-form').reset();
   document.getElementById('invite-form').hidden = false;
   document.getElementById('invite-result').hidden = true;
-  fillDepartmentSelect(document.getElementById('invite-department'), appState.departmentId);
-  document.getElementById('invite-role').innerHTML = appState.data.assignableRoles.filter(role => role !== 'ti').map(role => `<option value="${role}">${roleTitle(role)}</option>`).join('');
-  document.getElementById('invite-uses').disabled = false;
+  fillDepartmentSelect(document.getElementById('invite-department'), appState.departmentId, isManager);
+  renderInviteRoles();
   document.getElementById('invite-dialog').showModal();
 }
 
@@ -797,7 +802,7 @@ async function requestMembership(event) {
 
 function promptMissingData(weakPassword = false) {
   const missingName = currentUser().name.trim().split(/\s+/).length < 2;
-  if (!weakPassword && !missingName && !appState.joinTarget) return;
+  if (!weakPassword && !missingName && !appState.joinTarget) { showGuideOnce(); return; }
   openAccountDialog();
   if (weakPassword) toast('Sua senha é fácil de adivinhar. Escolha uma nova agora.');
   else if (missingName) toast('Complete seu cadastro com nome e sobrenome.');
@@ -964,28 +969,6 @@ async function updateResponsible(userId) {
   catch (error) { toast(error.message); }
 }
 
-function checkBrowserReminders() {
-  if (!alertsEnabled()) return;
-  const day = new Date().getDay();
-  if (day !== 1 && day !== 5) return;
-  const user = currentUser();
-  const dateKey = localDate();
-  const storageKey = `escala-alerta-${user.id}-${dateKey}`;
-  if (localStorage.getItem(storageKey)) return;
-  const today = parseDate(dateKey);
-  const end = new Date(today); end.setDate(today.getDate() + (day === 1 ? 6 : 2));
-  const events = appState.data.events.filter(event => {
-    const date = parseDate(event.date);
-    if (date < today || date > end) return false;
-    const scheduled = rolesOf(event.departmentId).some(role => event.assignments?.[role] === user.id);
-    return day === 1 ? date.getDay() === 0 && (isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled) : (date.getDay() === 6 || date.getDay() === 0) && (isManager(event.departmentId) ? rolesOf(event.departmentId).some(role => event.assignments?.[role]) : scheduled);
-  });
-  if (!events.length) return;
-  const body = events.slice(0, 3).map(event => `${formatDate(event.date, { day: 'numeric', month: 'short' })} · ${event.name}`).join('\n');
-  new Notification(day === 1 ? 'Sua escala do próximo domingo' : 'Sua escala deste fim de semana', { body });
-  localStorage.setItem(storageKey, 'sent');
-}
-
 document.getElementById('login-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = event.currentTarget.querySelector('[type="submit"]');
@@ -1009,7 +992,8 @@ document.getElementById('signup-form').addEventListener('submit', async event =>
     clearInviteFromUrl();
     event.target.reset();
     await loadApp();
-    toast('Conta criada. Bem-vindo à equipe!');
+    toast('Conta criada. Boas-vindas à equipe!');
+    showGuideOnce();
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
 });
@@ -1021,6 +1005,7 @@ document.getElementById('person-remove').addEventListener('click', () => setPers
 document.getElementById('add-person-button').addEventListener('click', () => openPersonDialog());
 document.getElementById('invite-button').addEventListener('click', openInviteDialog);
 document.getElementById('invite-form').addEventListener('submit', createInvite);
+document.getElementById('invite-department').addEventListener('change', renderInviteRoles);
 document.getElementById('invite-role').addEventListener('change', event => {
   const uses = document.getElementById('invite-uses');
   uses.disabled = event.target.value !== 'member';
@@ -1051,7 +1036,7 @@ document.querySelectorAll('[data-open-account]').forEach(button => button.addEve
 document.getElementById('copy-scale-button').addEventListener('click', copyScale);
 document.querySelectorAll('.nav-item[data-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.view)));
 document.querySelectorAll('[data-open-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.openView)));
-async function logout() { clearTimeout(appState.conflictTimer); appState.conflictTimer = null; appState.pendingConflict = null; try { await api('/api/logout', { method: 'POST' }); } catch {} appState.data = null; appState.departmentId = ''; appState.view = 'schedule'; showAuth('login'); }
+async function logout() { clearTimeout(appState.conflictTimer); appState.conflictTimer = null; appState.pendingConflict = null; try { await disablePush(); } catch {} try { await api('/api/logout', { method: 'POST' }); } catch {} appState.data = null; appState.departmentId = ''; appState.view = 'schedule'; showAuth('login'); }
 document.getElementById('logout-button').addEventListener('click', logout);
 document.getElementById('account-logout').addEventListener('click', logout);
 document.getElementById('help-button').addEventListener('click', () => document.getElementById('help-dialog').showModal());
@@ -1104,23 +1089,89 @@ document.getElementById('unavailable-form').addEventListener('submit', async eve
   } catch (error) { toast(error.message); }
 });
 
-function alertsEnabled() { return 'Notification' in window && Notification.permission === 'granted' && localStorage.getItem('escala-alertas') !== 'off'; }
-function renderAlertToggle() {
-  const enabled = alertsEnabled();
-  document.getElementById('alert-toggle').classList.toggle('on', enabled);
-  document.getElementById('alert-toggle').setAttribute('aria-checked', String(enabled));
-  document.getElementById('enable-notifications').textContent = enabled ? 'Desativar alertas' : 'Ativar alertas';
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const installedApp = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+let installPrompt = null;
+let pushActive = false;
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(syncPush).catch(() => {});
+window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; renderGuide(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; toast('App instalado. Abra a Escala pelo novo ícone.'); renderGuide(); });
+
+async function currentSubscription() { return pushSupported ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null; }
+async function syncPush() {
+  try { pushActive = Boolean(await currentSubscription()) && Notification.permission === 'granted'; } catch { pushActive = false; }
+  document.getElementById('alert-toggle').classList.toggle('on', pushActive);
+  document.getElementById('alert-toggle').setAttribute('aria-checked', String(pushActive));
+  document.getElementById('enable-notifications').textContent = pushActive ? 'Desativar notificações' : 'Ativar notificações';
+  renderGuide();
+}
+async function enablePush() {
+  if (!pushSupported) { openGuide(); return; }
+  try {
+    if (await Notification.requestPermission() !== 'granted') { toast('As notificações estão bloqueadas. Libere nas configurações do navegador ou do celular.'); return; }
+    const key = Uint8Array.from(atob(appState.data.pushKey.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+    const subscription = await currentSubscription() || await (await navigator.serviceWorker.ready).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    await api('/api/push', { method: 'PUT', body: subscription.toJSON() });
+    toast('Notificações ativadas neste aparelho.');
+  } catch (error) { toast(error.status ? error.message : 'Este navegador não conseguiu ativar as notificações. Tente pelo Chrome, Edge ou Safari.'); }
+  await syncPush();
+}
+async function disablePush() {
+  const subscription = await currentSubscription();
+  if (subscription) {
+    await api('/api/push', { method: 'DELETE', body: { endpoint: subscription.endpoint } });
+    await subscription.unsubscribe();
+  }
+  await syncPush();
 }
 async function toggleAlerts() {
-  if (!('Notification' in window)) { toast('Este navegador não oferece notificações.'); return; }
-  if (alertsEnabled()) { localStorage.setItem('escala-alertas', 'off'); toast('Alertas desativados neste aparelho.'); }
-  else if (await Notification.requestPermission() === 'granted') { localStorage.setItem('escala-alertas', 'on'); checkBrowserReminders(); toast('Alertas ativados enquanto o app estiver aberto.'); }
-  else toast('Permissão de notificação não concedida.');
-  renderAlertToggle();
+  if (!pushActive) { await enablePush(); return; }
+  try { await disablePush(); toast('Notificações desativadas neste aparelho.'); } catch (error) { toast(error.message); }
 }
 document.getElementById('enable-notifications').addEventListener('click', toggleAlerts);
 document.getElementById('alert-toggle').addEventListener('click', toggleAlerts);
-renderAlertToggle();
+
+const GUIDE_STEPS = {
+  iphone: ['Abra este site no <b>Safari</b>.', 'Toque no botão <b>Compartilhar</b> (o quadrado com a seta para cima).', 'Escolha <b>Adicionar à Tela de Início</b> e toque em <b>Adicionar</b>.', 'Abra a <b>Escala pelo novo ícone</b> e entre com seu login.', 'Dentro do app, toque em <b>Ativar notificações</b> e em <b>Permitir</b>.'],
+  android: ['Abra este site no <b>Chrome</b>.', 'Toque nos <b>três pontinhos</b>, no canto de cima.', 'Escolha <b>Instalar app</b> ou <b>Adicionar à tela inicial</b> e confirme.', 'Abra a <b>Escala pelo novo ícone</b>.', 'Toque em <b>Ativar notificações</b> e em <b>Permitir</b>.'],
+  windows: ['Abra este site no <b>Chrome</b> ou no <b>Edge</b>.', 'Clique no ícone de <b>instalar</b>, no fim da barra de endereço. No Edge, também fica em <b>⋯ → Aplicativos</b>.', 'Clique em <b>Instalar</b>. A Escala abre em uma janela própria.', 'Clique em <b>Ativar notificações</b> e em <b>Permitir</b>.'],
+};
+function detectDevice() {
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) return 'iphone';
+  return /Android/.test(navigator.userAgent) ? 'android' : 'windows';
+}
+let guideDevice = detectDevice();
+function renderGuide() {
+  document.querySelectorAll('[data-guide-device]').forEach(button => button.classList.toggle('active', button.dataset.guideDevice === guideDevice));
+  document.getElementById('guide-steps').innerHTML = GUIDE_STEPS[guideDevice].map(step => `<li>${step}</li>`).join('');
+  document.getElementById('guide-iphone-note').hidden = guideDevice !== 'iphone';
+  const here = guideDevice === detectDevice();
+  document.getElementById('guide-instructions').hidden = here && installedApp;
+  document.getElementById('guide-install').hidden = !here || !installPrompt;
+  const button = document.getElementById('guide-push');
+  button.hidden = !here || !pushSupported;
+  button.disabled = pushActive;
+  button.textContent = pushActive ? '✓ Notificações ativadas' : 'Ativar notificações';
+  document.getElementById('guide-close').textContent = pushActive ? 'Concluir' : 'Fazer depois';
+}
+function openGuide() {
+  guideDevice = detectDevice();
+  renderGuide();
+  const dialog = document.getElementById('guide-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+// Aparece uma vez por aparelho. No iPhone, o app instalado conta como outro aparelho e mostra só a parte das notificações.
+function showGuideOnce() {
+  if (!appState.data || document.querySelector('dialog[open]') || localStorage.getItem('escala-guia') || (installedApp && pushActive)) return;
+  openGuide();
+}
+document.querySelectorAll('[data-guide-device]').forEach(button => button.addEventListener('click', () => { guideDevice = button.dataset.guideDevice; renderGuide(); }));
+document.getElementById('guide-dialog').addEventListener('close', () => localStorage.setItem('escala-guia', '1'));
+document.getElementById('account-dialog').addEventListener('close', () => setTimeout(showGuideOnce, 0));
+document.getElementById('guide-push').addEventListener('click', enablePush);
+document.getElementById('guide-install').addEventListener('click', async () => { const prompt = installPrompt; installPrompt = null; await prompt?.prompt(); renderGuide(); });
+document.querySelectorAll('[data-open-guide]').forEach(button => button.addEventListener('click', () => { button.closest('dialog')?.close(); openGuide(); }));
+syncPush();
 
 const todayParts = { month: { month: 'short' }, day: { day: '2-digit' }, weekday: { weekday: 'long' } };
 for (const [part, options] of Object.entries(todayParts)) document.getElementById(`graphic-${part}`).textContent = formatDate(localDate(), options).replace('.', '').replace('-feira', '').toLocaleUpperCase('pt-BR');
@@ -1145,7 +1196,7 @@ start();
 // Só busca novidades com a tela visível: uma aba esquecida aberta manteria o banco ligado o mês inteiro.
 function refreshApp() {
   if (document.getElementById('app-shell').hidden) return;
-  if (document.hidden) { if (appState.data) checkBrowserReminders(); return; }
+  if (document.hidden) return;
   loadApp().catch(() => setConnected(false));
 }
 setInterval(refreshApp, 60000);

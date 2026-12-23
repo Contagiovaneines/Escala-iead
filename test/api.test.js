@@ -9,7 +9,10 @@ const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'escala-test-'));
 process.env.DATA_DIR = DATA_DIR;
 process.env.INITIAL_ADMIN_PASSWORD = 'senha-ti';
 const STORE = path.join(DATA_DIR, 'store.json');
-const { handler } = require('../server');
+const push = require('../push');
+const sent = [];
+push.send = async (subscription, message) => { sent.push({ endpoint: subscription.endpoint, ...message }); return subscription.endpoint.endsWith('/morto'); };
+const { handler, reminderMessages } = require('../server');
 
 const server = http.createServer(handler);
 let base;
@@ -216,6 +219,41 @@ test('nome precisa ter sobrenome; sair de uma organização mantém a outra', as
   assert.equal((await ti('PUT', `/api/users/${person.id}/active`, { active: false, membershipId: louvor.id })).status, 200);
   const rows = (await ti('GET', '/api/me')).data.users.filter(entry => entry.id === person.id);
   assert.deepEqual(rows.map(row => [row.departmentId, row.active]), [['multimedia', true]]);
+});
+
+test('líder convida membros para a própria organização, sem criar gestores', async () => {
+  assert.equal((await leader('POST', '/api/invites', { departmentId: 'multimedia', role: 'member', multiple: true })).status, 201);
+  assert.equal((await leader('POST', '/api/invites', { departmentId: 'multimedia', role: 'leader' })).status, 403);
+  assert.equal((await leader('POST', '/api/invites', { departmentId: louvor.id, role: 'member' })).status, 403);
+  assert.ok((await leader('GET', '/api/me')).data.invites.every(invite => invite.role === 'member'));
+});
+
+test('notificações: só serviços oficiais, avisa quem foi escalado e esquece aparelho inativo', async () => {
+  const keys = { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) };
+  const guest = client();
+  await guest('POST', '/api/login', { username: 'cantor1', password: 'segredo1' });
+  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://169.254.169.254/x', 'https://fcm.googleapis.com.exemplo.com/x']) assert.equal((await guest('PUT', '/api/push', { endpoint, keys })).status, 400);
+  assert.equal((await guest('PUT', '/api/push', { endpoint: 'https://fcm.googleapis.com/vivo', keys })).status, 200);
+  assert.equal((await guest('PUT', '/api/push', { endpoint: 'https://web.push.apple.com/morto', keys })).status, 200);
+  const month = `${NEXT_YEAR}-05`;
+  const id = (await guest('GET', '/api/me')).data.user.id;
+  // Primeira segunda-feira do mês e o domingo seguinte.
+  const monday = [1, 2, 3, 4, 5, 6, 7].map(number => `${month}-0${number}`).find(date => new Date(`${date}T12:00:00Z`).getUTCDay() === 1);
+  const sunday = `${month}-${String(Number(monday.slice(8)) + 6).padStart(2, '0')}`;
+  await ti('PUT', `/api/users/${id}`, { membershipId: 'multimedia', name: 'Cantor Teste', username: 'cantor1', skills: ['photo'] });
+  const event = (await ti('POST', '/api/events', { name: 'Culto', date: sunday, departmentId: 'multimedia' })).data;
+  await ti('POST', '/api/users', { name: 'Vaga Live', skills: ['live'] });
+  await ti('POST', '/api/users', { name: 'Vaga Projetor', skills: ['projector'] });
+  await ti('POST', `/api/scales/${month}/multimedia/suggest`);
+  await ti('PUT', `/api/events/${event.id}/assignment`, { role: 'photo', personId: id });
+  sent.length = 0;
+  assert.equal((await ti('POST', `/api/scales/${month}/multimedia/publish`)).status, 200);
+  assert.ok(sent.some(message => message.endpoint.endsWith('/vivo') && /Fotos/.test(message.body)));
+  assert.deepEqual(JSON.parse(fs.readFileSync(STORE, 'utf8')).users.find(user => user.id === id).push.map(item => item.endpoint), ['https://fcm.googleapis.com/vivo']);
+  assert.deepEqual(reminderMessages(monday).filter(message => message.person.id === id).map(message => message.title), ['Você serve nesta semana']);
+  assert.deepEqual(reminderMessages(sunday), []);
+  const raw = (await ti('GET', '/api/me')).data;
+  assert.ok(!JSON.stringify(raw).includes('privateKey') && !JSON.stringify(raw).includes('/vivo'));
 });
 
 test('gravações simultâneas não se perdem', async () => {
