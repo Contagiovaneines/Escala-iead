@@ -244,7 +244,7 @@ function skillPicker(departmentId, functions, selected = []) {
 }
 function skillHelp(functions) {
   const names = functions.filter(item => item.exclusive).map(item => item.name);
-  return names.length ? `${names.join(', ')}: equipe separada, não combina com outras funções.` : functions.length > 1 ? 'Pode marcar mais de uma.' : '';
+  return `Pode marcar mais de uma. Sem marcar nenhuma, a pessoa pode ser escalada em qualquer função.${names.length ? ` ${names.join(', ')}: equipe separada, não combina com outras.` : ''}`;
 }
 function pickedSkills(container) { return [...container.querySelectorAll('input[name="skills"]:checked')].map(input => input.value); }
 document.addEventListener('change', event => {
@@ -293,6 +293,13 @@ function setConnected(connected) {
   document.querySelector('.saved-state').classList.toggle('offline', !connected);
 }
 
+function rankTag(role) { return `<span class="rank-tag rank-${esc(role)}">${roleTitle(role)}</span>`; }
+function skillTags(person) {
+  return person.skills.map(skill => {
+    const color = functionsOf(person.departmentId).find(item => item.id === skill)?.color || '#9aa4b2';
+    return `<i class="mini-role skill-tag" style="--tag:${esc(color)}">${dot(color)}${esc(fullRoleName(skill, person.departmentId))}</i>`;
+  }).join('') || '<i class="mini-role empty">Qualquer função</i>';
+}
 function roleTitle(role) { return ({ member: 'Membro', leader: 'Líder', admin: 'Administrador', ti: 'TI' })[role] || 'Membro'; }
 
 function render() {
@@ -359,7 +366,7 @@ function renderSchedule() {
   const scale = currentScale();
   const openSlots = events.reduce((sum, event) => sum + rolesOf(event.departmentId).filter(role => !event.assignments?.[role]).length, 0);
   document.getElementById('stat-events').textContent = events.length;
-  document.getElementById('stat-people').textContent = usersForDepartment().filter(person => person.skills.length).length;
+  document.getElementById('stat-people').textContent = usersForDepartment().length;
   document.getElementById('stat-open').textContent = openSlots;
   document.getElementById('balance-note').textContent = scale.status === 'published' ? 'Escala confirmada para a organização.' : 'A sugestão distribui as funções com equilíbrio.';
   document.getElementById('scale-status').innerHTML = `<span class="status-pill ${scale.status === 'published' ? 'done' : ''}">${scale.status === 'published' ? 'PUBLICADA' : 'RASCUNHO'}</span>`;
@@ -391,13 +398,14 @@ function renderSchedule() {
 function renderAssignment(event, role) {
   const selectedId = event.assignments?.[role] || '';
   if (!isManager(event.departmentId)) return `<span class="assignment-person ${selectedId ? '' : 'unassigned'}">${esc(lookupPerson(selectedId)?.name || (selectedId ? 'Conta removida' : 'A definir'))}</span>`;
-  const candidates = usersForDepartment().filter(person => person.skills.includes(role));
-  const emptyLabel = selectedId ? 'Remover e sugerir próxima pessoa' : candidates.length ? 'Sugerir próxima pessoa' : 'Sem inscrito';
-  const options = [`<option value="">${candidates.length ? emptyLabel : 'Sem inscrito'}</option>`, ...candidates.map(person => {
-    const conflict = isAssignedOnDate(person.id, event.date, event.departmentId, event.id, role);
-    const disabled = conflict && person.id !== selectedId;
-    return `<option value="${esc(person.id)}" ${person.id === selectedId ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(person.name)}${disabled ? ' · já escalado' : ''}</option>`;
-  })];
+  const people = usersForDepartment().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const option = person => {
+    const disabled = person.id !== selectedId && isAssignedOnDate(person.id, event.date, event.departmentId, event.id, role);
+    return `<option value="${esc(person.id)}" ${person.id === selectedId ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(person.name)} · ${roleTitle(person.role)}${disabled ? ' · já escalado' : ''}</option>`;
+  };
+  const group = (label, list) => list.length ? `<optgroup label="${esc(label)}">${list.map(option).join('')}</optgroup>` : '';
+  const groups = group(`Faz ${fullRoleName(role, event.departmentId)}`, people.filter(person => person.skills.includes(role))) + group('Sem função definida', people.filter(person => !person.skills.length));
+  const options = [`<option value="">${!groups ? 'Ninguém disponível' : selectedId ? 'Remover e sugerir próxima pessoa' : 'Sugerir próxima pessoa'}</option>`, groups];
   return `<select class="person-select ${selectedId ? 'assigned' : 'vacant'}" data-assignment="${esc(event.id)}|${role}" aria-label="${esc(fullRoleName(role, event.departmentId))} para ${esc(event.name)}">${options.join('')}</select>`;
 }
 
@@ -495,12 +503,12 @@ function renderTeam() {
   const groups = document.getElementById('team-groups');
   if (!appState.data.isManager) return;
   const personRow = person => {
-    const skills = person.skills.map(skill => `<i class="mini-role">${roleDot(skill, person.departmentId)}${esc(fullRoleName(skill, person.departmentId))}</i>`).join('') || '<i class="mini-role empty">Sem função definida</i>';
+    const skills = skillTags(person);
     const details = [person.phone, person.hasLogin ? `login ${person.username}` : 'sem acesso ao app'].filter(Boolean).join(' · ');
     const actions = person.active
       ? (person.editLevel ? `<button class="small-action" data-edit-person="${esc(person.id)}|${esc(person.departmentId)}">${person.editLevel !== 'skills' ? 'Editar' : 'Funções'}</button>` : '')
       : (person.editLevel === 'full' ? `<button class="small-action" data-restore-person="${esc(person.id)}">Reativar</button>` : '');
-    return `<div class="person-row ${person.active ? '' : 'inactive'}">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-person-card="${esc(person.id)}|${esc(person.departmentId)}" title="Ver ficha">${esc(person.name)}</button> <span class="role-readonly">${person.active ? roleTitle(person.role) : 'Removido'}</span><small class="person-subline">${esc(details)}</small><span class="team-skills">${skills}</span></div>${actions}</div>`;
+    return `<div class="person-row ${person.active ? '' : 'inactive'}">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-person-card="${esc(person.id)}|${esc(person.departmentId)}" title="Ver ficha">${esc(person.name)}</button> ${person.active ? rankTag(person.role) : '<span class="role-readonly">Removido</span>'}<small class="person-subline">${esc(details)}</small><span class="team-skills">${skills}</span></div>${actions}</div>`;
   };
   const byName = (a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'pt-BR');
   groups.innerHTML = appState.data.departments.filter(department => isManager(department.id)).map(department => {
@@ -562,7 +570,7 @@ async function openPersonCard(person) {
   const functions = appState.data.organizations.find(item => item.id === person.departmentId)?.functions || [];
   const facts = [
     ['Organização', person.organizations.join(', ')],
-    ['O que faz', functions.filter(item => person.skills.includes(item.id)).map(item => item.name).join(', ') || 'Sem função definida'],
+    ['O que faz', functions.filter(item => person.skills.includes(item.id)).map(item => item.name).join(', ') || 'Qualquer função'],
     ['Nível de acesso', roleTitle(person.role)],
     ['Telefone', person.phone],
     ['Login', person.username || 'Sem acesso ao app'],
@@ -590,7 +598,7 @@ function renderRequests() {
   const section = document.getElementById('request-section');
   const requests = appState.data.requests;
   section.hidden = !requests.length;
-  document.getElementById('request-list').innerHTML = requests.map((person, index) => `<div class="person-row">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-request-card="${index}" title="Ver ficha">${esc(person.name)}</button><small class="person-subline">Quer entrar em <b>${esc(departmentName(person.departmentId))}</b> · já está em ${esc(person.organizations.join(', '))}</small><span class="team-skills">${person.skills.map(skill => `<i class="mini-role">${roleDot(skill, person.departmentId)}${esc(fullRoleName(skill, person.departmentId))}</i>`).join('')}</span></div><div class="event-row-actions"><button class="small-action approve" data-answer-request="${index}" data-approve="1">Confirmar</button><button class="small-action danger" data-answer-request="${index}">Recusar</button></div></div>`).join('');
+  document.getElementById('request-list').innerHTML = requests.map((person, index) => `<div class="person-row">${avatar(person)}<div class="person-name"><button type="button" class="name-link" data-request-card="${index}" title="Ver ficha">${esc(person.name)}</button><small class="person-subline">Quer entrar em <b>${esc(departmentName(person.departmentId))}</b> · já está em ${esc(person.organizations.join(', '))}</small><span class="team-skills">${skillTags(person)}</span></div><div class="event-row-actions"><button class="small-action approve" data-answer-request="${index}" data-approve="1">Confirmar</button><button class="small-action danger" data-answer-request="${index}">Recusar</button></div></div>`).join('');
   section.querySelectorAll('[data-request-card]').forEach(button => button.addEventListener('click', () => openPersonCard(requests[button.dataset.requestCard])));
   section.querySelectorAll('[data-answer-request]').forEach(button => button.addEventListener('click', async () => {
     const person = requests[button.dataset.answerRequest];
@@ -732,7 +740,7 @@ function renderInvites() {
   const section = document.getElementById('invite-section');
   const invites = appState.data.invites;
   section.hidden = !invites.length;
-  document.getElementById('invite-list').innerHTML = invites.map(invite => `<div class="person-row"><div class="person-name">${esc(departmentName(invite.departmentId))} <span class="role-readonly">${roleTitle(invite.role)}</span><small class="person-subline">${invite.maxUses ? 'Vale para uma pessoa' : `Vale para várias pessoas · ${invite.uses} já entraram`} · vence em ${new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' }).format(new Date(invite.expiresAt))}</small></div><div class="event-row-actions"><button class="small-action" data-copy-invite="${esc(invite.id)}">Copiar link</button><button class="small-action danger" data-cancel-invite="${esc(invite.id)}">Cancelar</button></div></div>`).join('');
+  document.getElementById('invite-list').innerHTML = invites.map(invite => `<div class="person-row"><div class="person-name">${esc(departmentName(invite.departmentId))} ${rankTag(invite.role)}<small class="person-subline">${invite.maxUses ? 'Vale para uma pessoa' : `Vale para várias pessoas · ${invite.uses} já entraram`} · vence em ${new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' }).format(new Date(invite.expiresAt))}</small></div><div class="event-row-actions"><button class="small-action" data-copy-invite="${esc(invite.id)}">Copiar link</button><button class="small-action danger" data-cancel-invite="${esc(invite.id)}">Cancelar</button></div></div>`).join('');
   section.querySelectorAll('[data-copy-invite]').forEach(button => button.addEventListener('click', () => copyText(inviteLink(invites.find(invite => invite.id === button.dataset.copyInvite)), 'Link copiado.')));
   section.querySelectorAll('[data-cancel-invite]').forEach(button => button.addEventListener('click', async () => {
     if (!confirm('Cancelar este convite? O link para de funcionar.')) return;
@@ -903,7 +911,7 @@ function renderEvents() {
 function renderAvailability() {
   const board = document.getElementById('availability-board');
   const requests = [...appState.data.availability].sort((a, b) => a.date.localeCompare(b.date));
-  board.innerHTML = requests.map(item => `<article class="availability-row">${avatar(item.user)}<div class="availability-info"><strong>${esc(item.user.name)} · ${esc(item.user.organizations.join(', '))}</strong><small>${formatDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</small>${item.note ? `<div class="availability-note">${esc(item.note)}</div>` : ''}</div><span class="status-pill ${item.status === 'resolved' ? 'done' : ''}">${item.status === 'resolved' ? 'Ciente' : 'Pendente'}</span>${item.canResolve && item.status === 'pending' ? `<button class="small-action" data-resolve="${esc(item.id)}">Marcar como visto</button>` : ''}<button class="small-action danger" data-cancel-availability="${esc(item.id)}">Cancelar aviso</button></article>`).join('');
+  board.innerHTML = requests.map(item => `<article class="availability-row">${avatar(item.user)}<div class="availability-info"><strong>${esc(item.user.name)} · ${esc(item.user.organizations.join(', '))}</strong> ${rankTag(item.user.role)}<small>${formatDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</small>${item.note ? `<div class="availability-note">${esc(item.note)}</div>` : ''}</div><span class="status-pill ${item.status === 'resolved' ? 'done' : ''}">${item.status === 'resolved' ? 'Ciente' : 'Pendente'}</span>${item.canResolve && item.status === 'pending' ? `<button class="small-action" data-resolve="${esc(item.id)}">Marcar como visto</button>` : ''}<button class="small-action danger" data-cancel-availability="${esc(item.id)}">Cancelar aviso</button></article>`).join('');
   document.getElementById('availability-empty').classList.toggle('visible', !requests.length);
   document.getElementById('availability-board').querySelectorAll('[data-resolve]').forEach(button => button.addEventListener('click', async () => {
     try { await api(`/api/availability/${button.dataset.resolve}`, { method: 'PATCH' }); await loadApp(); toast('Aviso marcado como visto. A pessoa continua fora das sugestões nessa data.'); }

@@ -107,3 +107,7 @@ button.toggle{border:0;background:#53637f;flex:none;width:36px;height:22px;paddi
 @media(min-width:691px) and (max-width:960px){.main-nav{grid-template-columns:minmax(0,1fr)}.nav-item{gap:9px;padding:0 9px;font-size:14px}}
 .person-card #show-documents{margin-top:16px}
 .modal input:disabled,.modal select:disabled{background:var(--raised);color:var(--muted);cursor:not-allowed}
+.rank-tag{display:inline-block;vertical-align:middle;padding:2px 8px;border:1px solid var(--line-2);border-radius:999px;font-size:12px;font-weight:700;line-height:1.5;white-space:nowrap;color:var(--ink-2);background:var(--surface)}
+.rank-ti{color:var(--blue-ink);background:var(--blue-soft);border-color:var(--blue-line)}.rank-admin{color:var(--mint-ink);background:var(--mint-soft);border-color:var(--mint-line)}.rank-leader{color:var(--amber-ink);background:var(--amber-soft);border-color:var(--amber-line)}
+.skill-tag{color:var(--ink);background:var(--raised);background:color-mix(in srgb,var(--tag) 17%,var(--surface))}.mini-role.empty{color:var(--ink-2);background:none;outline:1px dashed var(--line-2);outline-offset:-1px}
+.availability-info strong{display:inline}

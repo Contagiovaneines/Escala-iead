@@ -119,6 +119,22 @@ test('líder cria funções só na própria organização, sem mudar o nome dela
   assert.equal((await member('PUT', '/api/organizations/multimedia', { functions: before.functions })).status, 403);
 });
 
+test('qualquer nível entra na escala e quem não tem função pode ocupar qualquer uma', async () => {
+  const org = (await ti('POST', '/api/organizations', { name: 'Recepção', functions: [{ name: 'Porta' }, { name: 'Salão' }] })).data;
+  const [door, hall] = org.functions.map(item => item.id);
+  const add = async (name, role, skills) => (await ti('POST', '/api/users', { name, role, skills, departmentId: org.id, ...(role === 'member' ? {} : { username: name.split(' ')[0].toLowerCase(), password: 'segredo1' }) })).data.id;
+  const boss = await add('Chefe Livre', 'admin', []);
+  const guide = await add('Guia Porta', 'leader', [door]);
+  const event = (await ti('POST', '/api/events', { name: 'Culto', date: day(5), departmentId: org.id })).data;
+  const suggested = await ti('POST', `/api/scales/${MONTH}/${org.id}/suggest`);
+  assert.equal(suggested.data.open, 0);
+  const current = async () => (await ti('GET', '/api/me')).data.events.find(item => item.id === event.id).assignments;
+  assert.deepEqual(await current(), { [door]: guide, [hall]: boss });
+  assert.equal((await ti('PUT', `/api/events/${event.id}/assignment`, { role: hall, personId: guide })).status, 400);
+  assert.equal((await ti('PUT', `/api/events/${event.id}/assignment`, { role: hall, personId: 'u-ti' })).status, 400);
+  assert.equal((await ti('PUT', `/api/users/${boss}`, { name: 'Chefe Livre', role: 'admin', username: 'chefe', departmentId: org.id, skills: [door] })).data.released, 1);
+});
+
 test('cada organização só tem as próprias funções e pode ter equipe separada', async () => {
   const org = (await ti('POST', '/api/organizations', { name: 'Apoio', functions: [{ name: 'Porta', exclusive: true }, { name: 'Som' }] })).data;
   assert.deepEqual(org.functions.map(item => item.name), ['Porta', 'Som']);
@@ -143,7 +159,10 @@ test('escala completa: montar, publicar, ver como membro e remover pessoa', asyn
   assert.equal((await admin('PUT', `/api/users/${photographer}/active`, { active: false })).data.released, 1);
   const after = (await admin('GET', '/api/me')).data.events.find(item => item.id === event.id);
   assert.equal(after.assignments.photo, '');
-  assert.equal((await leader('POST', `/api/scales/${MONTH}/multimedia/suggest`)).data.open, 1);
+  // Sem fotógrafo, a vaga vai para quem não tem função definida.
+  assert.equal((await leader('POST', `/api/scales/${MONTH}/multimedia/suggest`)).data.open, 0);
+  const refilled = (await admin('GET', '/api/me')).data;
+  assert.deepEqual(refilled.users.find(person => person.id === refilled.events.find(item => item.id === event.id).assignments.photo).skills, []);
 });
 
 test('aviso continua valendo depois de visto e volta atrás só ao ser cancelado', async () => {
@@ -183,7 +202,6 @@ test('mudar o próprio login exige a senha atual e um login livre', async () => 
 test('entrar em outra organização depende de confirmação e a pessoa só vê a escala depois', async () => {
   const guest = client();
   await guest('POST', '/api/login', { username: 'cantor1', password: 'segredo1' });
-  assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: [] })).status, 400);
   assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: ['photo'] })).data.status, 'pending');
   assert.equal((await guest('POST', '/api/memberships', { departmentId: 'multimedia', skills: ['photo'] })).status, 409);
   let me = (await guest('GET', '/api/me')).data;

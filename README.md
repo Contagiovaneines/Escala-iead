@@ -35,6 +35,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 
 ## Como funciona a escala
 
+- Membro, líder, administrador e TI podem ser escalados nas organizações de que fazem parte. Quem não tem função marcada pode ocupar qualquer uma; a sugestão usa essas pessoas só quando falta quem faça a função.
 - Cada evento tem uma vaga por função da organização. As funções são editadas em **Organizações**; uma função marcada como equipe separada não combina com outras no cadastro da pessoa.
 - Uma pessoa não pode ocupar duas funções no mesmo dia, nem em organizações diferentes. A verificação acontece no servidor.
 - A sugestão distribui os serviços por igual e pula quem avisou que não pode servir. O aviso vale até ser cancelado.

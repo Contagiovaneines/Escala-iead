@@ -1,8 +1,11 @@
 const DEFAULT_ROLES = ['photo', 'live', 'projector'];
 
+// Quem não tem função definida pode ocupar qualquer uma.
+function canServe(skills, role) { return !skills.length || skills.includes(role); }
+
 function orderedPeople(people, role, departmentId) {
   return people
-    .filter(person => person.departmentId === departmentId && person.skills.includes(role))
+    .filter(person => person.departmentId === departmentId && canServe(person.skills, role))
     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || a.id.localeCompare(b.id));
 }
 
@@ -33,7 +36,9 @@ function suggestAssignments({ events, people, availability = [], reservedEvents 
       const cursor = roster.length ? cursors.get(role) % roster.length : 0;
       const unavailableIds = new Set(availability.filter(item => item.date === event.date).map(item => item.userId));
       const candidates = roster.filter(person => !occupied.has(person.id) && !unavailableIds.has(person.id) && !excludeUserIds.includes(person.id));
-      candidates.sort((a, b) => counts.get(a.id) - counts.get(b.id)
+      // Quem faz a função vem primeiro; os sem função só completam a vaga que sobrar.
+      candidates.sort((a, b) => Number(!a.skills.length) - Number(!b.skills.length)
+        || counts.get(a.id) - counts.get(b.id)
         || roleCounts.get(a.id)[role] - roleCounts.get(b.id)[role]
         || circularDistance(roster.findIndex(person => person.id === a.id), cursor, roster.length)
           - circularDistance(roster.findIndex(person => person.id === b.id), cursor, roster.length));
@@ -64,4 +69,4 @@ function compareEvents(a, b) {
   return a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')) || String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR') || a.id.localeCompare(b.id);
 }
 
-module.exports = { suggestAssignments, nextCandidate };
+module.exports = { canServe, suggestAssignments, nextCandidate };

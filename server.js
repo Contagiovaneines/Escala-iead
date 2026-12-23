@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { suggestAssignments, nextCandidate } = require('./scheduler');
+const { canServe, suggestAssignments, nextCandidate } = require('./scheduler');
 const push = require('./push');
 const vault = require('./vault');
 const SECURITY_HEADERS = require('./headers');
@@ -325,7 +325,8 @@ function releaseInvalidAssignments(person) {
     if (event.date < saoPauloDate()) continue;
     for (const [role, personId] of Object.entries(event.assignments || {})) {
       if (personId !== person.id) continue;
-      if (isActive(person) && membershipOf(person, event.departmentId)?.skills.includes(role)) continue;
+      const membership = isActive(person) && membershipOf(person, event.departmentId);
+      if (membership && canServe(membership.skills, role)) continue;
       event.assignments[role] = '';
       markDraft(event.departmentId, eventMonth(event));
       released++;
@@ -400,11 +401,10 @@ function readPassword(value, username = '') {
   if (WEAK_PASSWORDS.includes(password.toLowerCase()) || password.toLowerCase() === username) throw badRequest('Essa senha é fácil de adivinhar. Escolha outra.');
   return password;
 }
-function readSkills(value, departmentId, required = false) {
+function readSkills(value, departmentId) {
   const skills = Array.isArray(value) ? [...new Set(value.map(String))] : [];
   const functions = findDepartment(departmentId)?.functions || [];
   if (skills.some(skill => !functions.some(item => item.id === skill))) throw badRequest('Escolha funções válidas desta organização.');
-  if (required && !skills.length) throw badRequest('Escolha ao menos uma função.');
   const exclusive = functions.find(item => item.exclusive && skills.includes(item.id));
   if (exclusive && skills.length > 1) throw badRequest(`${exclusive.name} é uma equipe separada e não combina com outras funções.`);
   return skills;
@@ -666,7 +666,7 @@ async function handleApi(req, res, url) {
     if (problem) return fail(res, 403, problem);
     const person = {
       id: randomId('u'), name: readName(body), username: readUsername(body), departmentId: invite.departmentId,
-      skills: readSkills(body.skills, invite.departmentId, invite.role === 'member'), role: invite.role, active: true, createdAt: new Date().toISOString(),
+      skills: readSkills(body.skills, invite.departmentId), role: invite.role, active: true, createdAt: new Date().toISOString(),
     };
     setPrivateData(person, readPhone(body, true), readProfile(body));
     setPassword(person, readPassword(body.password, person.username));
@@ -844,7 +844,7 @@ async function handleApi(req, res, url) {
     const departmentId = String(body.departmentId || '');
     if (!findDepartment(departmentId)) return fail(res, 400, 'Escolha uma organização.');
     if (user.departmentId === departmentId || user.extra?.some(item => item.departmentId === departmentId)) return fail(res, 409, 'Você já está ou já pediu para entrar nessa organização.');
-    const skills = readSkills(body.skills, departmentId, true);
+    const skills = readSkills(body.skills, departmentId);
     // O TI já administra todas as organizações; para os demais, alguém da gestão confirma antes.
     const status = user.role === 'ti' ? 'active' : 'pending';
     user.extra = [...(user.extra || []), { departmentId, skills, role: 'member', status, requestedAt: new Date().toISOString() }];
@@ -1007,7 +1007,8 @@ async function handleApi(req, res, url) {
     let replacement = '';
     if (personId) {
       const person = db.users.find(entry => entry.id === personId);
-      if (!person || !isActive(person) || !membershipOf(person, event.departmentId)?.skills.includes(role)) return fail(res, 400, 'Essa pessoa não está habilitada para essa função nesta organização.');
+      const membership = person && isActive(person) && membershipOf(person, event.departmentId);
+      if (!membership || !canServe(membership.skills, role)) return fail(res, 400, 'Essa pessoa não está habilitada para essa função nesta organização.');
       if (assignedElsewhere(person.id, event, role)) return fail(res, 409, 'Essa pessoa já está em outra função na mesma data.');
       const busy = busyElsewhere(event.departmentId).find(item => item.userId === person.id && item.date === event.date);
       if (busy) return fail(res, 409, `${person.name} já está na escala de ${findDepartment(busy.departmentId)?.name} nessa data.`);
