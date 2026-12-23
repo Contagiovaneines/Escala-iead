@@ -18,4 +18,5 @@ jobs:
       - name: Enviar os lembretes que deram a hora
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: curl -fsS --retry 3 --max-time 40 -H "Authorization: Bearer $CRON_SECRET" https://escala-iead.vercel.app/api/cron/reminders
+        run: |
+          curl -fsS --retry 3 --max-time 40 -H "Authorization: Bearer $CRON_SECRET" https://escala-iead.vercel.app/api/cron/reminders
