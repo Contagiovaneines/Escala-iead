@@ -86,6 +86,7 @@ function scheduleConflictReminder(delay = 60000) {
   if (!appState.pendingConflict) return;
   appState.conflictTimer = setTimeout(() => {
     if (!appState.pendingConflict) return;
+    if (document.hidden) { scheduleConflictReminder(60000); return; }
     api('/api/me').then(data => {
       if (!appState.pendingConflict) return;
       appState.data = data;
@@ -271,6 +272,7 @@ async function openInvite(token) {
 async function loadApp() {
   const data = await api('/api/me');
   appState.data = data;
+  appState.loadedAt = Date.now();
   document.getElementById('auth-screen').hidden = true;
   document.getElementById('app-shell').hidden = false;
   if (!data.departments.some(department => department.id === appState.departmentId)) appState.departmentId = data.user.departmentId;
@@ -634,7 +636,8 @@ function addFunctionRow(item = { id: '', name: '', exclusive: false }) {
   return row;
 }
 
-function openOrganizationDialog(department = null) {
+function openOrganizationDialog(department = null, targetSelectId = '') {
+  appState.organizationTarget = targetSelectId;
   appState.editingOrganizationId = department?.id || null;
   document.getElementById('organization-dialog-title').textContent = department ? 'Editar organização' : 'Nova organização';
   document.getElementById('organization-name').value = department?.name || '';
@@ -652,8 +655,13 @@ async function saveOrganization(event) {
   try {
     const result = await api(id ? `/api/organizations/${id}` : '/api/organizations', { method: id ? 'PUT' : 'POST', body: { name: document.getElementById('organization-name').value, functions } });
     document.getElementById('organization-dialog').close();
-    if (!id) appState.departmentId = result.id;
+    const target = document.getElementById(appState.organizationTarget);
+    if (!id && !target) appState.departmentId = result.id;
     await loadApp();
+    if (!id && target) {
+      fillDepartmentSelect(target, result.id);
+      target.dispatchEvent(new Event('change'));
+    }
     toast(id ? `Organização atualizada.${releasedNotice(result.released)}` : 'Organização criada. Agora adicione ou convide as pessoas.');
   } catch (error) { toast(error.message); }
 }
@@ -662,6 +670,7 @@ function openAccountDialog() {
   document.getElementById('account-form').reset();
   document.getElementById('account-name').value = currentUser().name;
   document.getElementById('account-phone').value = currentUser().phone || '';
+  document.getElementById('account-username').value = currentUser().username;
   document.getElementById('account-dialog').showModal();
 }
 
@@ -669,10 +678,10 @@ async function saveAccount(event) {
   event.preventDefault();
   const value = name => document.getElementById(`account-${name}`).value;
   try {
-    await api('/api/account', { method: 'PUT', body: { name: value('name'), phone: value('phone'), currentPassword: value('current'), newPassword: value('new') } });
+    await api('/api/account', { method: 'PUT', body: { name: value('name'), phone: value('phone'), username: value('username'), currentPassword: value('current'), newPassword: value('new') } });
     document.getElementById('account-dialog').close();
     await loadApp();
-    toast(value('new') ? 'Dados e senha atualizados.' : 'Dados atualizados.');
+    toast(value('new') ? 'Pronto. Use a nova senha na próxima vez que entrar.' : 'Dados atualizados.');
   } catch (error) { toast(error.message); }
 }
 
@@ -851,7 +860,9 @@ document.getElementById('login-form').addEventListener('submit', async event => 
   button.disabled = true;
   try {
     await api('/api/login', { method: 'POST', body: { username: document.getElementById('login-username').value, password: document.getElementById('login-password').value } });
+    const weakPassword = document.getElementById('login-password').value.length < 6;
     await loadApp();
+    if (weakPassword) { openAccountDialog(); toast('Sua senha é fácil de adivinhar. Escolha uma nova agora.'); }
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
 });
@@ -884,6 +895,7 @@ document.getElementById('invite-role').addEventListener('change', event => {
   if (uses.disabled) uses.value = 'one';
 });
 document.getElementById('add-organization-button').addEventListener('click', () => openOrganizationDialog());
+document.querySelectorAll('[data-new-organization]').forEach(button => button.addEventListener('click', () => openOrganizationDialog(null, button.dataset.newOrganization)));
 document.getElementById('organization-form').addEventListener('submit', saveOrganization);
 document.getElementById('add-function-button').addEventListener('click', () => addFunctionRow().querySelector('input').focus());
 document.getElementById('account-form').addEventListener('submit', saveAccount);
@@ -982,6 +994,11 @@ function start() {
 window.addEventListener('hashchange', () => { if (inviteTokenFromUrl()) start(); });
 start();
 
-setInterval(() => {
-  if (!document.getElementById('app-shell').hidden) loadApp().catch(() => setConnected(false));
-}, 60000);
+// Só busca novidades com a tela visível: uma aba esquecida aberta manteria o banco ligado o mês inteiro.
+function refreshApp() {
+  if (document.getElementById('app-shell').hidden) return;
+  if (document.hidden) { if (appState.data) checkBrowserReminders(); return; }
+  loadApp().catch(() => setConnected(false));
+}
+setInterval(refreshApp, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (appState.loadedAt || 0) > 30000) refreshApp(); });

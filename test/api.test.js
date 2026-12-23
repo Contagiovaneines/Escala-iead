@@ -148,6 +148,15 @@ test('trocar a senha derruba sessões antigas; remover a pessoa derruba o acesso
   assert.equal((await member('POST', '/api/login', { username: 'convidada', password: 'novasenha' })).status, 401);
 });
 
+test('mudar o próprio login exige a senha atual e um login livre', async () => {
+  const account = body => admin('PUT', '/api/account', { name: 'Conta adm', phone: '', ...body });
+  assert.equal((await account({ username: 'novoadm' })).status, 403);
+  assert.equal((await account({ username: 'lider', currentPassword: 'segredo1' })).status, 409);
+  assert.equal((await account({ username: 'novoadm', currentPassword: 'segredo1' })).status, 200);
+  assert.equal((await client()('POST', '/api/login', { username: 'adm', password: 'segredo1' })).status, 401);
+  assert.equal((await client()('POST', '/api/login', { username: 'novoadm', password: 'segredo1' })).status, 200);
+});
+
 test('gravações simultâneas não se perdem', async () => {
   const before = (await admin('GET', '/api/me')).data.users.length;
   await Promise.all(Array.from({ length: 15 }, (_, index) => admin('POST', '/api/users', { name: `Simultâneo ${index}` })));

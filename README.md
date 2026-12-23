@@ -27,6 +27,7 @@ O app cria `data/store.json` na primeira execução. Esse arquivo é local e ign
 - **Equipe → Convidar por link** gera um link para copiar ou enviar no WhatsApp. Quem abre cria a conta e já entra na organização, com o nível definido no convite. Não há envio nem confirmação de e-mail.
 - O convite vale para uma pessoa ou para várias (só membros), vence em 1, 7 ou 30 dias e pode ser cancelado. Sem convite, ninguém cria conta.
 - **Equipe → Editar** define o que cada pessoa faz, o nível de acesso e uma nova senha para quem esqueceu.
+- Cada pessoa muda o próprio login e senha em **Minha conta**, confirmando a senha atual.
 - Mantenha pelo menos duas contas de TI. Sem e-mail, só outro TI pode redefinir a senha de um TI.
 
 ## Como funciona a escala

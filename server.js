@@ -476,9 +476,11 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     user.name = readName(body);
     user.phone = readPhone(body, false);
-    if (body.newPassword) {
-      if (!passwordMatches(user, String(body.currentPassword || ''))) return fail(res, 403, 'A senha atual não confere.');
-      setPassword(user, readPassword(body.newPassword));
+    const username = body.username === undefined ? user.username : readUsername(body, user.id);
+    if (body.newPassword || username !== user.username) {
+      if (!passwordMatches(user, String(body.currentPassword || ''))) return fail(res, 403, 'Para mudar o login ou a senha, informe a senha atual correta.');
+      user.username = username;
+      if (body.newPassword) setPassword(user, readPassword(body.newPassword));
     }
     await persist();
     setSession(res, user);

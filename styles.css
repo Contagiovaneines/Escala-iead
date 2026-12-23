@@ -48,3 +48,7 @@ button.toggle{border:0;background:#53637f;flex:none;width:36px;height:22px;paddi
 .nav-short{display:none}.calendar-event-heading strong,.calendar-assignee{font-size:14px}.toast{inset:auto auto 24px 50%;margin:0;border:0;width:max-content}.text-button{white-space:nowrap}
 @media(max-width:960px){.calendar-day.no-events{display:none}}
 @media(max-width:690px){.nav-long{display:none}.nav-short{display:inline}.nav-item{font-size:12px}.toast{bottom:calc(84px + env(safe-area-inset-bottom))}.section-tools{flex-wrap:wrap}}
+.new-organization{display:block;margin:-6px 0 12px;padding:4px 0;font-size:14px}
+.account-link{display:block;width:100%;min-height:40px;margin-bottom:10px;border:1px solid #405374;border-radius:8px;background:transparent;color:#dce6f6;font-size:14px;font-weight:600}.account-link:hover{background:#203253}
+@media(max-height:760px) and (min-width:691px){.sidebar{overflow-y:auto}.sidebar-bottom{padding-top:16px}}
+.modal .form-pair>div{align-content:start}.new-organization{justify-self:start;text-align:left}
